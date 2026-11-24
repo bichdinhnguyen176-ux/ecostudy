@@ -113,6 +113,9 @@ class StateStore {
     if (!account) {
       throw new Error("Email/Số điện thoại hoặc mật khẩu không chính xác.");
     }
+    if (cleanId === 'bichdinhnguyen176@gmail.com') {
+      account.role = 'admin';
+    }
     this.currentUser = account;
     this.saveCurrentSession(account.id);
     this.userData = this.loadUserData(account.id);
@@ -121,13 +124,13 @@ class StateStore {
     return account;
   }
 
-  register({ name, email, phone, password, grade, school }) {
+  register({ name, email, phone, password, grade }) {
     const cleanEmail = (email || '').trim().toLowerCase();
     const cleanPhone = (phone || '').trim();
 
     if (!name || name.trim().length < 2) throw new Error("Vui lòng nhập họ và tên hợp lệ.");
     if (!cleanEmail && !cleanPhone) throw new Error("Vui lòng cung cấp email hoặc số điện thoại.");
-    if (!password || password.length < 3) throw new Error("Mật khẩu phải từ 3 ký tự trở lên.");
+    if (!password || password.length < 8) throw new Error("Mật khẩu bắt buộc phải từ 8 ký tự/chữ số trở lên để đảm bảo an toàn.");
 
     if (cleanEmail && this.accounts.some(a => a.email.toLowerCase() === cleanEmail)) {
       throw new Error("Email này đã được đăng ký tài khoản.");
@@ -136,16 +139,18 @@ class StateStore {
       throw new Error("Số điện thoại này đã được đăng ký tài khoản.");
     }
 
+    const isAdmin = cleanEmail === 'bichdinhnguyen176@gmail.com';
+
     const newAccount = {
       id: `student-${Date.now()}`,
       name: name.trim(),
       email: cleanEmail || `${cleanPhone}@phone.ecostudy.vn`,
       phone: cleanPhone || "",
       password,
-      grade: grade || "Lớp 12",
-      school: school || "THPT",
+      grade: grade || "Lớp 10",
+      school: "",
       targetExam: "Tốt nghiệp THPT",
-      role: "student",
+      role: isAdmin ? "admin" : "student",
       createdAt: new Date().toISOString()
     };
 
@@ -229,6 +234,21 @@ class StateStore {
     };
   }
 
+  cleanupOldCompletedTasks(parsed) {
+    if (!parsed || !parsed.tasks) return;
+    const now = Date.now();
+    const ONE_DAY = 24 * 60 * 60 * 1000;
+    parsed.tasks = parsed.tasks.filter(t => {
+      if (t.status === 'completed' && t.completedAt) {
+        const completedTime = new Date(t.completedAt).getTime();
+        if (now - completedTime > ONE_DAY) {
+          return false; // Tự động xóa nhiệm vụ đã hoàn thành sau 1 ngày theo yêu cầu
+        }
+      }
+      return true;
+    });
+  }
+
   loadUserData(userId) {
     if (!userId) return null;
     const key = this.getUserDataKey(userId);
@@ -241,6 +261,8 @@ class StateStore {
         if (!parsed.timetable) parsed.timetable = [];
         if (!parsed.notifications) parsed.notifications = [];
         if (!parsed.theme) parsed.theme = "light";
+
+        this.cleanupOldCompletedTasks(parsed);
 
         // Clean any old template mock data so user gets a clean slate
         if (parsed.tasks && parsed.tasks.some(t => t.id === "task-1" && t.title?.includes("Tích phân"))) {
@@ -329,6 +351,26 @@ class StateStore {
           available_minutes: this.userData.todayCheckIn.availableMinutes,
           user_notes: this.userData.todayCheckIn.userNotes || ''
         });
+      }
+
+      // Sync tasks
+      if (this.userData.tasks && this.userData.tasks.length > 0) {
+        for (const t of this.userData.tasks) {
+          await supabase.from('tasks').upsert({
+            id: t.id,
+            user_id: this.currentUser.id,
+            title: t.title,
+            subject: t.subject || 'Khác',
+            deadline: t.deadline || new Date().toISOString().split('T')[0],
+            deadline_type: t.deadlineType || 'soft',
+            importance: Number(t.importance) || 5,
+            difficulty: Number(t.difficultyWorkload) || 5,
+            estimated_minutes: Number(t.estimatedMinutes) || 45,
+            status: t.status || 'not_started',
+            priority_score: Number(t.priorityScore) || 5,
+            completed_at: t.completedAt || null
+          });
+        }
       }
     } catch (err) {
       console.warn("Supabase background sync:", err);
@@ -494,12 +536,54 @@ class StateStore {
 
   saveCheckIn(checkInData) {
     if (!this.userData) return;
+    const now = new Date();
+    const sleepTime = checkInData.sleepTime || this.userData.settings?.sleepStart || "23:00";
+    const [sh, sm] = sleepTime.split(':').map(Number);
+    const sleepDate = new Date();
+    sleepDate.setHours(sh || 23, sm || 0, 0, 0);
+    if (sleepDate <= now) {
+      sleepDate.setDate(sleepDate.getDate() + 1);
+    }
+    const diffMins = Math.max(30, Math.round((sleepDate - now) / 60000));
+    const availableMinutes = checkInData.availableMinutes || diffMins;
+
     this.userData.todayCheckIn = {
       ...checkInData,
+      energyLevel: checkInData.energyLevel || (this.userData.currentMode === 'low_energy' ? 'low' : 'good'),
+      sleepTime,
+      wakeTime: checkInData.wakeTime || this.userData.settings?.sleepEnd || "06:30",
+      availableMinutes,
+      remainingHoursBeforeBed: parseFloat((diffMins / 60).toFixed(1)),
       date: new Date().toISOString().split('T')[0],
       completedAt: new Date().toISOString()
     };
+    if (checkInData.energyLevel) {
+      this.userData.currentMode = checkInData.energyLevel === 'low' ? 'low_energy' : 'normal';
+    }
     this.saveUserData();
+  }
+
+  completeTask(taskId) {
+    if (!this.userData) return null;
+    const task = this.userData.tasks.find(t => t.id === taskId);
+    if (task) {
+      task.status = 'completed';
+      task.completedAt = new Date().toISOString();
+      // Tự động xóa nhiệm vụ đã tick khỏi ô thời khóa biểu ở trang tổng quan
+      this.userData.timetable = this.userData.timetable.filter(s => s.linkedTaskId !== taskId && s.subject !== task.title);
+      this.saveUserData();
+    }
+    return task;
+  }
+
+  setTaskEvaluation(taskId, evaluation) {
+    if (!this.userData) return null;
+    const task = this.userData.tasks.find(t => t.id === taskId);
+    if (task) {
+      task.completionEvaluation = evaluation; // 'Tốt' | 'Khá' | 'Chưa Tốt'
+      this.saveUserData();
+    }
+    return task;
   }
 
   saveSettings(newSettings) {

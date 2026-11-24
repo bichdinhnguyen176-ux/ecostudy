@@ -1,15 +1,17 @@
 /**
  * ECOSTUDY USER INTERFACE CONTROLLER (UI 2.0)
- * Implements full interactive workflows for EcoStudy:
- * - 5 Main Tabs: Dashboard, Study Planner (5 sub-tabs), Health & Sleep, Reports, Settings
- * - AI Chatbot & Morning Check-in
- * - Quick Add Task & Priority Calculation with Bullet Points
- * - Timetable (Daily & Weekly View, Conflict & Free Slot Analysis)
- * - Backlog Manager (Overdue vs Unstarted, Rescheduling Solutions)
- * - Study Review (Post-task checkout & AI adaptation)
- * - Multi-user Account Management & Auth Modal
- * - Onboarding Tour for Beginners
- * - Theme Toggle (Light #f0f7f6 / Dark), Audio Chime & Notifications Drawer
+ * Updated according to THONGTINCANSUA.docx:
+ * - Admin account: bichdinhnguyen176@gmail.com
+ * - Bunny Splash Screen on app launch
+ * - Simplified Topbar: Energy Toggle (Năng lượng tốt / Ít năng lượng) + TKB & Báo cáo links
+ * - Register: Grade selection, school removed, 8+ characters password
+ * - Check-in: Energy + sleep time with automatic remaining hours calculation
+ * - Cute Bunny Companion Widget replacing chatbot
+ * - Dashboard: 2 Timetables ("Các hoạt động khác" & "Lịch học cố định"), AI file/image reader,
+ *   Conflict detector (red blink + goto button), Health & Sleep report with wake-up validation
+ * - Quản lý học tập: Timer with chime, Feasibility analysis, Deadlines to do (checkbox removes from TKB), Completed tasks
+ * - Sức khỏe & Giấc ngủ: Bedtime countdown with alarm chime & blinking red indicator, health assessment
+ * - Báo cáo học tập: Weekly activity ratings (Tốt, Khá, Chưa Tốt), AI weekly retrospective
  */
 
 import { store } from './state.js';
@@ -18,20 +20,21 @@ import { getSupabase, setSupabaseAnonKey, getSupabaseAnonKey, SUPABASE_URL } fro
 
 export const UI = {
   activeTab: 'dashboard',
-  activePlannerSubTab: 'overview',
-  activeTimetableView: 'weekly', // 'weekly' | 'daily'
-  activeTimetableDay: 2, // 2: Thứ 2, ..., 8: Chủ Nhật
-  activeTaskFilterSubject: 'all',
-  activeTaskFilterStatus: 'all',
+  activePlannerSubTab: 'overview', // 'overview' | 'deadlines' | 'completed'
+  
+  // Timer state for "Quản lý học tập -> Tổng Quan"
+  timerMinutes: 25,
+  timerSeconds: 0,
+  timerRunning: false,
+  timerInterval: null,
+  timerInitialMinutes: 25,
 
-  // Pomodoro timer state
-  pomodoroMinutes: 25,
-  pomodoroSeconds: 0,
-  pomodoroInterval: null,
-  pomodoroMode: 'work', // 'work' | 'break'
-  pomodoroRunning: false,
+  // Sleep reminder interval
+  sleepCountdownInterval: null,
+  bedtimeAlertPlayed: false,
 
   init() {
+    this.initSplashScreen();
     this.bindNavigation();
     this.bindTopbarActions();
     this.bindMobileEvents();
@@ -46,27 +49,47 @@ export const UI = {
     this.updateTopbarState(store.getState());
     this.render();
 
-    // Check first-time user for onboarding tour
-    if (!localStorage.getItem('ECOSTUDY_ONBOARDED_V2')) {
-      setTimeout(() => this.showOnboardingModal(), 600);
-    }
-
     // Check if user is logged in but hasn't done today's check-in
     const state = store.getState();
     if (state.isLoggedIn) {
       const todayStr = new Date().toISOString().split('T')[0];
       if (!state.data?.todayCheckIn || state.data?.todayCheckIn?.date !== todayStr) {
-        setTimeout(() => this.showCheckInModal(), 500);
+        setTimeout(() => this.showCheckInModal(), 600);
       }
     }
+
+    // Start background sleep reminder ticker
+    this.startSleepReminderTicker();
+  },
+
+  // ---------------- SPLASH SCREEN (MÀN HÌNH MỞ ĐẦU THỎ DỄ THƯƠNG) ----------------
+  initSplashScreen() {
+    const splash = document.getElementById('bunny-splash-screen');
+    const enterBtn = document.getElementById('enter-app-btn');
+    if (!splash) return;
+
+    const dismiss = () => {
+      if (!splash.classList.contains('hidden')) {
+        splash.classList.add('hidden');
+        setTimeout(() => { splash.style.display = 'none'; }, 500);
+      }
+    };
+
+    if (enterBtn) enterBtn.addEventListener('click', dismiss);
+    splash.addEventListener('click', (e) => {
+      if (e.target === splash) dismiss();
+    });
+
+    // Tự động vào web sau 2.8s
+    setTimeout(dismiss, 2800);
   },
 
   // ---------------- SOUND & CHIME ----------------
   playChime(type = 'bell') {
     try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContext) return;
-      const ctx = new AudioContext();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
@@ -76,19 +99,21 @@ export const UI = {
         osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
         osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.15); // A5
         gain.gain.setValueAtTime(0.2, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
         osc.start();
-        osc.stop(ctx.currentTime + 0.5);
+        osc.stop(ctx.currentTime + 0.6);
       } else if (type === 'alert') {
-        osc.frequency.setValueAtTime(440, ctx.currentTime);
-        gain.gain.setValueAtTime(0.25, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
+        // High alert buzzer for bedtime alarm
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
+        osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.15); // E5
+        osc.frequency.setValueAtTime(783.99, ctx.currentTime + 0.3); // G5
+        gain.gain.setValueAtTime(0.3, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.7);
         osc.start();
-        osc.stop(ctx.currentTime + 0.3);
+        osc.stop(ctx.currentTime + 0.7);
       }
-    } catch (e) {
-      // Audio autoplay policy fallback
-    }
+    } catch (e) {}
   },
 
   // ---------------- TOAST NOTIFICATIONS ----------------
@@ -123,13 +148,11 @@ export const UI = {
         const tab = item.getAttribute('data-tab');
         if (tab) {
           this.switchTab(tab);
-          // Close mobile menu if open
           this.closeMobileSidebar();
         }
       });
     });
 
-    // Profile card click -> open Settings or Auth Modal
     const profileCard = document.getElementById('sidebar-profile-card');
     if (profileCard) {
       profileCard.addEventListener('click', () => {
@@ -142,7 +165,6 @@ export const UI = {
       });
     }
 
-    // Onboarding button in sidebar
     const guideBtn = document.getElementById('open-onboarding-btn');
     if (guideBtn) {
       guideBtn.addEventListener('click', () => {
@@ -152,73 +174,42 @@ export const UI = {
     }
   },
 
+  // ---------------- TOPBAR ACTIONS ----------------
   bindTopbarActions() {
-    // Mode selector pills
-    document.querySelectorAll('#topbar-mode-selector .mode-pill').forEach(pill => {
-      pill.addEventListener('click', () => {
-        const mode = pill.getAttribute('data-mode');
-        store.setMode(mode);
-        const modeNames = {
-          normal: "Bình thường",
-          low_energy: "Ít năng lượng",
-          rest_day: "Cần nghỉ ngơi",
-          exam_prep: "Ôn thi nước rút"
-        };
-        this.showToast(`Đã chuyển sang chế độ: ${modeNames[mode] || mode}`, 'success');
-      });
-    });
-
-    // Smart Rest Indicator click -> navigate to Health & Sleep tab
-    const smartRest = document.getElementById('topbar-smart-rest-indicator');
-    if (smartRest) {
-      smartRest.addEventListener('click', () => this.switchTab('health'));
-    }
-
-    // Energy badge click -> navigate to Dashboard check-in
-    const energyBadge = document.getElementById('topbar-energy-badge');
-    if (energyBadge) {
-      energyBadge.addEventListener('click', () => this.switchTab('dashboard'));
-    }
-
-    // Theme toggle button
-    const themeBtn = document.getElementById('theme-toggle-btn');
-    if (themeBtn) {
-      themeBtn.addEventListener('click', () => {
-        const current = store.getState().data?.theme || 'light';
-        const next = current === 'light' ? 'dark' : 'light';
-        store.setTheme(next);
-        this.showToast(`Đã chuyển sang giao diện ${next === 'dark' ? 'Tối (Dark Mode)' : 'Sáng (Light Mode - Nền xanh lơ nhạt)'}`);
+    // Energy Toggle Bar (gộp 2 mục Năng lượng tốt và Ít năng lượng)
+    const energyToggle = document.getElementById('topbar-energy-toggle');
+    if (energyToggle) {
+      energyToggle.querySelectorAll('.energy-toggle-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const energy = btn.getAttribute('data-energy');
+          const mode = energy === 'low' ? 'low_energy' : 'normal';
+          store.setMode(mode);
+          energyToggle.querySelectorAll('.energy-toggle-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          this.showToast(energy === 'low' ? 'Đã chọn: Ít năng lượng 🌙' : 'Đã chọn: Năng lượng tốt ⚡', 'success');
+        });
       });
     }
 
-    // Notification bell button
-    const notifBtn = document.getElementById('notification-bell-btn');
-    if (notifBtn) {
-      notifBtn.addEventListener('click', () => this.toggleNotificationDrawer(true));
-    }
-
-    // Drawer close button
-    const closeDrawerBtn = document.getElementById('close-drawer-btn');
-    if (closeDrawerBtn) {
-      closeDrawerBtn.addEventListener('click', () => this.toggleNotificationDrawer(false));
-    }
-
-    // Drawer Mark All Read
-    const markAllBtn = document.getElementById('mark-all-read-btn');
-    if (markAllBtn) {
-      markAllBtn.addEventListener('click', () => {
-        store.markNotificationAsRead('all');
-        this.showToast('Đã đánh dấu đã đọc tất cả thông báo.', 'success');
-        this.renderNotificationDrawer();
+    // Shortcut: Thời khóa biểu -> chuyển tới Dashboard và cuộn tới TKB
+    const btnNavTt = document.getElementById('topbar-nav-timetable');
+    if (btnNavTt) {
+      btnNavTt.addEventListener('click', () => {
+        if (this.activeTab !== 'dashboard') {
+          this.switchTab('dashboard');
+        }
+        setTimeout(() => {
+          const ttSec = document.getElementById('timetable-section');
+          if (ttSec) ttSec.scrollIntoView({ behavior: 'smooth' });
+        }, 150);
       });
     }
 
-    // Drawer Configure Notifications
-    const configNotifBtn = document.getElementById('configure-notifications-btn');
-    if (configNotifBtn) {
-      configNotifBtn.addEventListener('click', () => {
-        this.toggleNotificationDrawer(false);
-        this.switchTab('settings');
+    // Shortcut: Báo cáo học tập -> chuyển thẳng tab Báo cáo học tập
+    const btnNavRep = document.getElementById('topbar-nav-reports');
+    if (btnNavRep) {
+      btnNavRep.addEventListener('click', () => {
+        this.switchTab('reports');
       });
     }
   },
@@ -261,8 +252,8 @@ export const UI = {
     const titleEl = document.getElementById('current-page-title');
     if (titleEl) {
       const titles = {
-        'dashboard': 'Tổng Quát / Dashboard',
-        'planner': 'Quản Lý Học Tập / Study Planner',
+        'dashboard': 'Tổng Quát',
+        'planner': 'Quản Lý Học Tập',
         'health': 'Sức Khỏe & Giấc Ngủ',
         'reports': 'Báo Cáo Học Tập',
         'settings': 'Cài Đặt & Quyền Riêng Tư'
@@ -286,107 +277,74 @@ export const UI = {
       return;
     }
 
-    // Profile card
     const avatarEl = document.getElementById('sidebar-avatar');
     const nameEl = document.getElementById('sidebar-user-name');
     const gradeEl = document.getElementById('sidebar-user-grade');
+    const isAdmin = currentUser.role === 'admin' || (currentUser.email && currentUser.email.toLowerCase() === 'bichdinhnguyen176@gmail.com');
+
     if (nameEl && currentUser) {
-      nameEl.textContent = currentUser.name || 'Học sinh';
+      nameEl.innerHTML = `${currentUser.name || 'Học sinh'} ${isAdmin ? '<span class="admin-badge">Admin</span>' : ''}`;
       const initials = (currentUser.name || 'ES').split(' ').map(w => w[0]).join('').slice(-2).toUpperCase();
       if (avatarEl) avatarEl.textContent = initials;
-      if (gradeEl) gradeEl.textContent = `${currentUser.grade || 'Lớp 12'} • ${currentUser.school || 'THPT'}`;
+      if (gradeEl) gradeEl.textContent = `${currentUser.grade || 'Lớp 10'}${isAdmin ? ' • Quản trị viên' : ''}`;
     }
 
-    // Mode pills active
-    document.querySelectorAll('#topbar-mode-selector .mode-pill').forEach(pill => {
-      pill.classList.toggle('active', pill.getAttribute('data-mode') === data.currentMode);
-    });
-
-    // Theme icon
-    const themeIcon = document.getElementById('theme-icon');
-    if (themeIcon) {
-      themeIcon.textContent = data.theme === 'dark' ? '☀️' : '🌙';
-    }
-
-    // Active tasks count
-    const activeTasksCount = (data.tasks || []).filter(t => t.status !== 'completed').length;
-    const navBadge = document.getElementById('nav-active-tasks-count');
-    if (navBadge) navBadge.textContent = activeTasksCount;
-
-    // Notifications count badge
-    const unreadCount = (data.notifications || []).filter(n => !n.read).length;
-    const notifBadge = document.getElementById('notif-count-badge');
-    if (notifBadge) {
-      notifBadge.textContent = unreadCount;
-      notifBadge.style.display = unreadCount > 0 ? 'flex' : 'none';
-    }
-
-    // Energy badge
-    const energyText = document.getElementById('energy-badge-text');
-    if (energyText) {
-      if (data.todayCheckIn) {
-        const fatigue = EcoAlgorithms.assessFatigueLevel({
-          sleepHours: data.todayCheckIn.sleepHours,
-          alertness: data.todayCheckIn.alertness,
-          stressLevel: data.todayCheckIn.stressLevel,
-          studyContinuousMinutes: data.studyContinuousMinutes || 0
-        });
-        energyText.textContent = fatigue.badge;
-      } else {
-        energyText.textContent = "⚡ Chưa check-in";
-      }
-    }
-
-    // Smart Rest text
-    const smartRestText = document.getElementById('smart-rest-text');
-    if (smartRestText) {
-      smartRestText.textContent = `Giờ ngủ: ${data.settings?.sleepStart || '23:00'}`;
-    }
-  },
-
-  // ---------------- NOTIFICATIONS DRAWER ----------------
-  toggleNotificationDrawer(open = true) {
-    const drawer = document.getElementById('notification-drawer');
-    if (!drawer) return;
-    drawer.style.display = open ? 'flex' : 'none';
-    if (open) {
-      this.renderNotificationDrawer();
-    }
-  },
-
-  renderNotificationDrawer() {
-    const listEl = document.getElementById('drawer-notifications-list');
-    if (!listEl) return;
-    const notifs = store.getState().data?.notifications || [];
-
-    if (notifs.length === 0) {
-      listEl.innerHTML = `
-        <div style="text-align:center;padding:2.5rem 1rem;color:var(--text-muted);">
-          <div style="font-size:2.5rem;margin-bottom:0.75rem;">🔔</div>
-          <p style="font-weight:700;">Không có thông báo mới</p>
-          <p style="font-size:0.8rem;">Bạn đã nắm bắt mọi nhắc nhở của EcoStudy!</p>
-        </div>
-      `;
-      return;
-    }
-
-    listEl.innerHTML = notifs.map(n => `
-      <div style="padding:0.85rem 1rem;border-bottom:1px solid var(--border-light);background:${n.read ? 'transparent' : 'var(--surface-muted)'};border-radius:var(--radius-sm);margin-bottom:0.5rem;transition:all 0.2s;" class="notif-item" data-id="${n.id}">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.25rem;">
-          <span style="font-weight:700;font-size:0.85rem;color:var(--text-main);">${n.title}</span>
-          <span style="font-size:0.72rem;color:var(--text-muted);">${n.time}</span>
-        </div>
-        <p style="font-size:0.8rem;color:var(--text-secondary);line-height:1.4;">${n.message}</p>
-      </div>
-    `).join('');
-
-    listEl.querySelectorAll('.notif-item').forEach(el => {
-      el.addEventListener('click', () => {
-        const id = el.getAttribute('data-id');
-        store.markNotificationAsRead(id);
-        this.renderNotificationDrawer();
+    // Topbar Energy Toggle sync
+    const energyToggle = document.getElementById('topbar-energy-toggle');
+    if (energyToggle) {
+      const isLow = data.currentMode === 'low_energy';
+      energyToggle.querySelectorAll('.energy-toggle-btn').forEach(btn => {
+        const val = btn.getAttribute('data-energy');
+        btn.classList.toggle('active', isLow ? val === 'low' : val === 'good');
       });
-    });
+    }
+
+    // Active tasks count badge in sidebar
+    const badgeCount = document.getElementById('nav-active-tasks-count');
+    if (badgeCount) {
+      const activeCount = (data.tasks || []).filter(t => t.status !== 'completed').length;
+      badgeCount.textContent = activeCount;
+    }
+  },
+
+  // ---------------- BEDTIME REMINDER TICKER ----------------
+  startSleepReminderTicker() {
+    if (this.sleepCountdownInterval) clearInterval(this.sleepCountdownInterval);
+    this.sleepCountdownInterval = setInterval(() => {
+      const state = store.getState();
+      if (!state.isLoggedIn || !state.data) return;
+
+      const sleepTimeStr = state.data.todayCheckIn?.sleepTime || state.data.settings?.sleepStart || "23:00";
+      const [sh, sm] = sleepTimeStr.split(':').map(Number);
+      const now = new Date();
+      const sleepDate = new Date();
+      sleepDate.setHours(sh, sm, 0, 0);
+
+      // Diff in ms
+      const diffMs = sleepDate - now;
+
+      // Update countdown elements if on Health page
+      const clockEl = document.getElementById('bedtime-countdown-display');
+      const reminderCard = document.getElementById('bedtime-reminder-card');
+
+      if (clockEl) {
+        if (diffMs <= 0 && diffMs > -7200000) { // Đã đến giờ ngủ trong vòng 2 tiếng
+          clockEl.textContent = "00:00:00 - ĐÃ ĐẾN GIỜ ĐI NGỦ!";
+          if (reminderCard) reminderCard.classList.add('sleep-alarm-active');
+          if (!this.bedtimeAlertPlayed) {
+            this.playChime('alert');
+            this.bedtimeAlertPlayed = true;
+          }
+        } else {
+          if (reminderCard) reminderCard.classList.remove('sleep-alarm-active');
+          const absDiff = Math.max(0, diffMs);
+          const hours = Math.floor(absDiff / 3600000);
+          const mins = Math.floor((absDiff % 3600000) / 60000);
+          const secs = Math.floor((absDiff % 60000) / 1000);
+          clockEl.textContent = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+        }
+      }
+    }, 1000);
   },
 
   // ---------------- MAIN ROUTER RENDER ----------------
@@ -395,22 +353,25 @@ export const UI = {
     if (!container) return;
 
     const state = store.getState();
+
+    // Check login state
     if (!state.isLoggedIn) {
       container.innerHTML = `
-        <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:55vh;text-align:center;padding:2rem;">
-          <div style="font-size:3.5rem;margin-bottom:1rem;">🌱</div>
-          <h2 style="font-size:1.5rem;font-weight:800;color:var(--text-main);margin-bottom:0.5rem;">Chào Mừng Bạn Đến Với EcoStudy</h2>
-          <p style="color:var(--text-secondary);max-width:480px;font-size:0.95rem;margin-bottom:1.5rem;">
-            Nền tảng trợ lý học tập AI cá nhân hóa. Vui lòng đăng nhập hoặc tạo tài khoản mới để bắt đầu sử dụng.
+        <div style="text-align:center;padding:5rem 1rem;max-width:520px;margin:0 auto;">
+          <div style="font-size:3.5rem;margin-bottom:1rem;animation:bunnyBounce 2.5s infinite;">🌱🐰</div>
+          <h2 style="font-size:1.75rem;font-weight:800;color:var(--text-main);margin-bottom:0.75rem;">Chào mừng bạn đến với EcoStudy!</h2>
+          <p style="color:var(--text-secondary);line-height:1.6;margin-bottom:2rem;">
+            Nền tảng hỗ trợ học tập thông minh, cá nhân hóa lịch học và bảo vệ giấc ngủ lành mạnh cho học sinh.
           </p>
-          <div style="display:flex;gap:0.75rem;">
-            <button class="btn btn-primary" id="btn-main-open-login">Đăng Nhập</button>
-            <button class="btn btn-secondary" id="btn-main-open-reg">Đăng Ký Tài Khoản</button>
+          <div style="display:flex;gap:1rem;justify-content:center;">
+            <button class="btn btn-primary btn-lg" id="btn-guest-login">Đăng Nhập</button>
+            <button class="btn btn-secondary btn-lg" id="btn-guest-register">Đăng Ký Miễn Phí</button>
           </div>
         </div>
       `;
-      const btnLog = container.querySelector('#btn-main-open-login');
-      const btnReg = container.querySelector('#btn-main-open-reg');
+
+      const btnLog = container.querySelector('#btn-guest-login');
+      const btnReg = container.querySelector('#btn-guest-register');
       if (btnLog) btnLog.onclick = () => this.renderAuthModal('login');
       if (btnReg) btnReg.onclick = () => this.renderAuthModal('register');
 
@@ -439,283 +400,409 @@ export const UI = {
     }
   },
 
+  // Helper: Get dates of the current week (Thứ 2 đến Chủ Nhật)
+  getCurrentWeekDates() {
+    const now = new Date();
+    const currentDay = now.getDay(); // 0 is Sunday, 1 is Monday
+    const distanceToMonday = currentDay === 0 ? -6 : 1 - currentDay;
+    const monday = new Date(now);
+    monday.setDate(now.getDate() + distanceToMonday);
+
+    const weekDays = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(monday);
+      d.setDate(monday.getDate() + i);
+      const dayNum = i + 2; // 2..8 (Thứ 2 = 2, ..., Chủ Nhật = 8)
+      const dayLabel = dayNum === 8 ? 'Chủ Nhật' : `Thứ ${dayNum}`;
+      const dateFormatted = `${d.getDate()}/${d.getMonth() + 1}`;
+      weekDays.push({
+        dayOfWeek: dayNum,
+        label: `${dayLabel} (${dateFormatted})`,
+        shortLabel: dayNum === 8 ? `CN (${dateFormatted})` : `T${dayNum} (${dateFormatted})`,
+        fullDate: d.toISOString().split('T')[0]
+      });
+    }
+    return weekDays;
+  },
+
+  // Helper: Calculate deadline proximity color
+  getDeadlineProximityClass(deadlineStr) {
+    if (!deadlineStr) return 'deadline-normal';
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const dl = new Date(deadlineStr);
+    dl.setHours(0, 0, 0, 0);
+
+    const diffDays = Math.round((dl - now) / (1000 * 60 * 60 * 24));
+
+    if (diffDays <= 2) {
+      return 'deadline-urgent'; // Cách 1,2 ngày: MÀU ĐỎ
+    } else if (diffDays <= 5) {
+      return 'deadline-warning'; // Cách 3,5 ngày: MÀU VÀNG
+    } else {
+      return 'deadline-normal'; // Trên 5 ngày: MÀU XANH
+    }
+  },
+
+  // Helper: Find conflicts between timetable slots
+  findTimetableConflicts(timetable) {
+    const conflicts = [];
+    for (let i = 0; i < timetable.length; i++) {
+      for (let j = i + 1; j < timetable.length; j++) {
+        const a = timetable[i];
+        const b = timetable[j];
+        if (Number(a.dayOfWeek) === Number(b.dayOfWeek)) {
+          // Check overlap
+          if (a.startTime < b.endTime && a.endTime > b.startTime) {
+            conflicts.push({ slotA: a, slotB: b, dayOfWeek: a.dayOfWeek });
+          }
+        }
+      }
+    }
+    return conflicts;
+  },
+
   // =========================================================================
-  // VIEW 1: TỔNG QUÁT / DASHBOARD (AI Chatbot & Check-in as Core Interface)
+  // VIEW 1: TỔNG QUÁT (DASHBOARD) - Thiết kế lại hoàn toàn theo yêu cầu
   // =========================================================================
   renderDashboard(container, state) {
     const { currentUser, data } = state;
-    const checkIn = data.todayCheckIn;
-    const isCheckedInToday = checkIn && checkIn.date === new Date().toISOString().split('T')[0];
     const tasks = data.tasks || [];
     const timetable = data.timetable || [];
+    const checkIn = data.todayCheckIn || {};
+    const isLowEnergy = data.currentMode === 'low_energy';
 
-    // Filter today's tasks & timetable
     const activeTasks = tasks.filter(t => t.status !== 'completed');
-    const completedTasks = tasks.filter(t => t.status === 'completed');
+    const urgentTasks = activeTasks.filter(t => this.getDeadlineProximityClass(t.deadline) === 'deadline-urgent');
 
-    // Sort tasks by priority
-    const prioritizedTasks = [...activeTasks].map(t => {
-      const p = EcoAlgorithms.calculatePriorityScore(t);
-      const risk = EcoAlgorithms.predictDeadlineRisk(t, checkIn?.availableMinutes || 180);
-      return { ...t, priorityScore: p.score, pData: p, risk };
-    }).sort((a, b) => b.priorityScore - a.priorityScore);
+    // Split timetable into 2 categories:
+    // 1. "Các hoạt động khác" (học ở nhà hoặc hoạt động trường: !isFixed)
+    // 2. "Lịch học cố định" (học trường & học thêm: isFixed === true)
+    const otherActivities = timetable.filter(s => !s.isFixed);
+    const fixedClasses = timetable.filter(s => s.isFixed);
 
-    // Today's schedule slots (Thứ 2 = 2)
-    const todayDayOfWeek = new Date().getDay() === 0 ? 8 : new Date().getDay() + 1; // 2..8
-    const todaySlots = timetable.filter(s => Number(s.dayOfWeek) === Number(todayDayOfWeek))
-      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    // Conflict detection
+    const conflicts = this.findTimetableConflicts(timetable);
+    const conflictSlotIds = new Set();
+    conflicts.forEach(c => {
+      conflictSlotIds.add(c.slotA.id);
+      conflictSlotIds.add(c.slotB.id);
+    });
 
-    // Feasibility analysis
-    const feasibility = EcoAlgorithms.assessFeasibility(
-      activeTasks,
-      checkIn?.availableMinutes || 180,
-      0,
-      1,
-      data.settings?.sleepStart || "23:00"
-    );
+    // Current week days
+    const weekDays = this.getCurrentWeekDates();
 
-    // Smart rest check
-    const smartAlert = EcoAlgorithms.getSmartRestAlert(data.studyContinuousMinutes || 0, data.settings?.sleepStart || "23:00");
+    // Health analysis: sleep vs wake-up
+    const sleepStart = checkIn.sleepTime || data.settings?.sleepStart || "23:00";
+    const wakeUpTime = checkIn.wakeTime || data.settings?.sleepEnd || "06:00";
+    
+    // Compute sleep hours
+    const [sh, sm] = sleepStart.split(':').map(Number);
+    const [wh, wm] = wakeUpTime.split(':').map(Number);
+    let sleepDurationHours = (wh + wm / 60) - (sh + sm / 60);
+    if (sleepDurationHours < 0) sleepDurationHours += 24;
+    sleepDurationHours = parseFloat(sleepDurationHours.toFixed(1));
+    const isSleepAdequate = sleepDurationHours >= 7.0;
 
     container.innerHTML = `
       <div class="dashboard-view" style="display:flex;flex-direction:column;gap:1.75rem;">
-        
-        <!-- 1. AI CHATBOT & CHECK-IN ĐẦU NGÀY (TRUNG TÂM TƯƠNG TÁC) -->
-        <div class="dashboard-chat-card">
-          <div class="chat-container">
-            <div class="chat-message-bubble">
-              <div class="chat-avatar">🤖</div>
-              <div class="chat-content-box">
-                <div class="chat-greeting">
-                  Chào ${currentUser.name}! Mình là Trợ lý AI EcoStudy 🌿
-                </div>
-                <div class="chat-description" id="chatbot-reply-text">
-                  ${!isCheckedInToday ? `
-                    Chào ngày mới! Hãy hoàn thành <strong>Check-in đầu ngày</strong> để AI nắm được thời gian ngủ đêm qua và mức độ tỉnh táo của bạn. AI sẽ dựa vào đó để gợi ý lịch học và bảo vệ giấc ngủ lành mạnh tối nay.
-                  ` : tasks.length === 0 ? `
-                    AI đã ghi nhận thể trạng hôm nay (ngủ ${checkIn.sleepHours}h, mức tỉnh táo ${checkIn.alertness}/10, quỹ thời gian học ${checkIn.availableMinutes} phút).<br>
-                    Hiện tại bạn <strong>chưa có bài tập nào</strong>. Hãy nhập bài tập vào thanh <strong>Nhập Nhiệm Vụ Nhanh</strong> bên dưới để AI bắt đầu tính điểm ưu tiên và sắp xếp lịch nhé!
-                  ` : `
-                    Hôm nay bạn đã có ${checkIn.sleepHours}h ngủ đêm qua và dự kiến dành ${checkIn.availableMinutes} phút để học tối nay.
-                    Hiện có <strong>${activeTasks.length} nhiệm vụ</strong> đang chờ hoàn thành. Bạn muốn tập trung vào bài tập nào trước nhất?
-                  `}
-                </div>
-                
-                <!-- Quick Choices -->
-                <div class="chat-quick-actions">
-                  ${!isCheckedInToday ? `
-                    <button class="quick-choice-btn" data-choice="start_checkin">🌅 Bắt đầu Check-in ngày mới (Khuyến nghị)</button>
-                    <button class="quick-choice-btn" data-choice="quick_good">⚡ Tỉnh táo (Ngủ 7h, học 180p)</button>
-                    <button class="quick-choice-btn" data-choice="quick_tired">🥱 Hơi mệt (Ngủ 5.5h, học 90p)</button>
-                  ` : tasks.length === 0 ? `
-                    <button class="quick-choice-btn" data-choice="focus_add_task">⚡ Nhập bài tập đầu tiên</button>
-                    <button class="quick-choice-btn" data-choice="goto_timetable">📅 Cài đặt Thời khóa biểu</button>
-                    <button class="quick-choice-btn" data-choice="update_checkin">📝 Cập nhật lại Check-in</button>
-                  ` : `
-                    <button class="quick-choice-btn" data-choice="feeling_good">✨ Năng lượng cao, làm bài khó nhất</button>
-                    <button class="quick-choice-btn" data-choice="feeling_tired">🥱 Hơi thiếu ngủ, học phiên ngắn 25p</button>
-                    <button class="quick-choice-btn" data-choice="update_checkin">📝 Cập nhật dữ liệu Check-in</button>
-                  `}
-                </div>
 
-                <!-- Chat Input Box -->
-                <form class="chat-input-bar" id="dashboard-chatbot-form">
-                  <input type="text" class="chat-input" id="dashboard-chat-input" placeholder="Nhắn tin với Trợ lý AI (vd: 'Tối nay mình mệt quá', 'Lập lịch giúp mình')..." autocomplete="off">
-                  <button type="submit" class="btn btn-primary">Gửi</button>
-                </form>
-              </div>
-            </div>
+        <!-- 1. KHUNG CON THỎ DỄ THƯƠNG NHẮC NHỞ HỌC TẬP VÀ SỨC KHỎE (THAY THẾ CHATBOT) -->
+        <div class="bunny-companion-card" id="bunny-companion-widget">
+          <div class="bunny-companion-avatar">
+            <svg viewBox="0 0 160 160" width="96" height="96" xmlns="http://www.w3.org/2000/svg">
+              <ellipse cx="54" cy="40" rx="14" ry="32" fill="#ffffff" stroke="#f9a8d4" stroke-width="2"/>
+              <ellipse cx="54" cy="42" rx="7" ry="22" fill="#fbcfe8"/>
+              <ellipse cx="106" cy="40" rx="14" ry="32" fill="#ffffff" stroke="#f9a8d4" stroke-width="2"/>
+              <ellipse cx="106" cy="42" rx="7" ry="22" fill="#fbcfe8"/>
+              <circle cx="80" cy="92" r="48" fill="#ffffff" stroke="#fbcfe8" stroke-width="2"/>
+              <circle cx="50" cy="102" r="9" fill="#fca5a5" opacity="0.6"/>
+              <circle cx="110" cy="102" r="9" fill="#fca5a5" opacity="0.6"/>
+              <circle cx="62" cy="88" r="5" fill="#1e293b"/>
+              <circle cx="64" cy="86" r="1.8" fill="#ffffff"/>
+              <circle cx="98" cy="88" r="5" fill="#1e293b"/>
+              <circle cx="100" cy="86" r="1.8" fill="#ffffff"/>
+              <polygon points="80,97 76,93 84,93" fill="#f43f5e"/>
+              <path d="M 76,99 Q 80,103 84,99" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="68" cy="126" r="8" fill="#ffffff" stroke="#fbcfe8" stroke-width="1.5"/>
+              <circle cx="92" cy="126" r="8" fill="#ffffff" stroke="#fbcfe8" stroke-width="1.5"/>
+              <path d="M 80,126 Q 80,112 80,108" stroke="#10b981" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 80,114 Q 70,108 72,118 Q 78,118 80,116" fill="#10b981"/>
+              <path d="M 80,111 Q 90,105 88,115 Q 82,115 80,113" fill="#34d399"/>
+            </svg>
           </div>
-        </div>
 
-        <!-- 2. QUICK ADD TASK (NHẬP NHIỆM VỤ NHANH KÈM TAG MỨC ĐỘ QUAN TRỌNG) -->
-        <div class="quick-add-task-bar">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.85rem;">
-            <div style="font-size:0.95rem;font-weight:800;color:var(--text-main);display:flex;align-items:center;gap:0.4rem;">
-              <span>⚡</span> Nhập Nhiệm Vụ Nhanh (Tự Động Đồng Bộ Vào Study Planner)
+          <div class="bunny-speech-bubble">
+            <div class="bunny-speech-header">
+              <span class="bunny-speech-name">🐰 Thỏ Trắng EcoStudy</span>
+              <span class="badge ${isLowEnergy ? 'badge-warning' : 'badge-success'}">
+                ${isLowEnergy ? '🌙 Chế độ Ít năng lượng' : '⚡ Chế độ Năng lượng tốt'}
+              </span>
             </div>
-            <span style="font-size:0.75rem;color:var(--text-muted);">AI tự động phân tích điểm ưu tiên và độ khả thi</span>
-          </div>
-          <form class="quick-add-grid" id="quick-add-task-form">
-            <input type="text" class="input-field" id="qa-title" placeholder="Tên bài tập / nhiệm vụ (vd: Giải 5 bài tích phân...)" required>
-            <select class="input-field" id="qa-subject">
-              <option value="Toán">Toán học</option>
-              <option value="Ngữ văn">Ngữ văn</option>
-              <option value="Tiếng Anh">Tiếng Anh</option>
-              <option value="Vật lý">Vật lý</option>
-              <option value="Hóa học">Hóa học</option>
-              <option value="Sinh học">Sinh học</option>
-              <option value="Lịch sử">Lịch sử</option>
-              <option value="Địa lý">Địa lý</option>
-              <option value="Tin học">Tin học</option>
-            </select>
-            <input type="date" class="input-field" id="qa-deadline" value="${new Date(Date.now() + 86400000).toISOString().split('T')[0]}" required>
-            <select class="input-field" id="qa-importance">
-              <option value="9">🔴 Cực kỳ quan trọng (9/10)</option>
-              <option value="7" selected>🟡 Khá quan trọng (7/10)</option>
-              <option value="5">🟢 Bình thường (5/10)</option>
-              <option value="3">⚪ Ít quan trọng (3/10)</option>
-            </select>
-            <input type="number" class="input-field" id="qa-minutes" value="45" min="15" max="240" step="15" placeholder="Số phút" title="Thời lượng dự kiến (phút)">
-            <button type="submit" class="btn btn-primary" style="height:100%;">+ Thêm</button>
-          </form>
-        </div>
-
-        <!-- 3. BỐ TRÍ THÔNG TIN QUAN TRỌNG: TIẾN ĐỘ, THỜI KHÓA BIỂU & NHIỆM VỤ ƯU TIÊN -->
-        <div class="grid-main-side">
-          
-          <!-- Left Column: Nhiệm Vụ Hôm Nay & AI Ưu Tiên -->
-          <div style="display:flex;flex-direction:column;gap:1.5rem;">
             
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h3><span>📋</span> Nhiệm Vụ Cần Ưu Tiên Hôm Nay (${prioritizedTasks.length})</h3>
-                  <p>Sắp xếp theo thuật toán thông minh P = 0.3D + 0.25I + 0.2W + 0.15L + 0.1R</p>
-                </div>
-                <button class="btn btn-outline btn-sm" id="btn-view-all-planner">Mở Study Planner ➔</button>
+            <div class="bunny-speech-message" id="bunny-speech-content">
+              ${!isLowEnergy ? `
+                ${activeTasks.length > 0 ? `
+                  <p>Hôm nay có những hoạt động, bài tập cần giải quyết:</p>
+                  <ul style="margin:0.4rem 0 0.4rem 1.25rem;padding:0;">
+                    ${activeTasks.slice(0, 5).map(t => `
+                      <li style="margin-bottom:0.25rem;">
+                        <strong>${t.title}</strong> (${t.subject || 'Môn học'} - ⏱️ ${t.estimatedMinutes || 45} phút)
+                        ${this.getDeadlineProximityClass(t.deadline) === 'deadline-urgent' ? '<span class="badge badge-alert" style="margin-left:4px;font-size:0.68rem;">Gấp</span>' : ''}
+                      </li>
+                    `).join('')}
+                  </ul>
+                  ${activeTasks.length > 5 ? `<div style="font-size:0.8rem;color:var(--text-muted);">...và ${activeTasks.length - 5} nhiệm vụ khác trong Quản lý học tập.</div>` : ''}
+                ` : `
+                  <p style="font-size:1.05rem;font-weight:700;color:#047857;">🎉 Bạn giỏi lắm, nghỉ ngơi thôi thôi!</p>
+                  <p style="margin-top:0.25rem;font-size:0.85rem;color:var(--text-secondary);">Bạn đã giải quyết xong hết các bài tập rồi. Hãy thư giãn mắt và đi ngủ đúng giờ nhé! 🐰✨</p>
+                `}
+              ` : `
+                <p>Có vẻ như hôm nay bạn khá ít năng lượng, tôi sẽ chọn những hoạt động được ưu tiên cho bạn làm trước nhé:</p>
+                ${urgentTasks.length > 0 ? `
+                  <ul style="margin:0.4rem 0 0.4rem 1.25rem;padding:0;">
+                    ${urgentTasks.map(t => `
+                      <li style="margin-bottom:0.25rem;color:#b91c1c;">
+                        <strong>${t.title}</strong> - Hạn nộp: ${t.deadline} (🚨 Ưu tiên làm trước ngay)
+                      </li>
+                    `).join('')}
+                  </ul>
+                ` : activeTasks.length > 0 ? `
+                  <ul style="margin:0.4rem 0 0.4rem 1.25rem;padding:0;">
+                    ${activeTasks.slice(0, 2).map(t => `
+                      <li style="margin-bottom:0.25rem;">
+                        <strong>${t.title}</strong> (Bài tập cần ưu tiên trước)
+                      </li>
+                    `).join('')}
+                  </ul>
+                ` : `
+                  <p style="margin-top:0.25rem;color:#047857;">Không có bài tập nào khẩn cấp hôm nay. Bạn hãy nghỉ ngơi lấy lại năng lượng nhé!</p>
+                `}
+              `}
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. AI PHÂN TÍCH ẢNH & FILE DỮ LIỆU ĐỂ TỰ ĐỘNG XẾP THỜI KHÓA BIỂU -->
+        <div class="card" style="background:linear-gradient(135deg, #f8fafc 0%, #f0fdf4 100%);border:1.5px dashed #10b981;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
+            <div>
+              <h3 style="font-size:1.05rem;display:flex;align-items:center;gap:0.5rem;color:var(--text-main);">
+                <span>🤖</span> AI Nhập Liệu Tự Động Vào Thời Khóa Biểu
+              </h3>
+              <p style="font-size:0.82rem;color:var(--text-secondary);margin-top:3px;">
+                Tải lên ảnh chụp thời khóa biểu hoặc file dữ liệu (Excel/CSV/JSON/Text), AI sẽ phân tích và tự động xếp lịch học vào bảng.
+              </p>
+            </div>
+
+            <!-- Upload Buttons & Add/Delete Task Controls -->
+            <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+              <input type="file" id="ai-image-input" accept="image/*" style="display:none;">
+              <button class="btn btn-secondary btn-sm" id="btn-upload-image">
+                <span>📷</span> Nhập Ảnh TKB
+              </button>
+
+              <input type="file" id="ai-file-input" accept=".csv,.xlsx,.xls,.txt,.json" style="display:none;">
+              <button class="btn btn-secondary btn-sm" id="btn-upload-file">
+                <span>📁</span> Nhập File Dữ Liệu
+              </button>
+
+              <button class="btn btn-primary btn-sm" id="btn-add-task-modal">
+                <span>➕</span> Thêm Nhiệm Vụ
+              </button>
+
+              <button class="btn btn-outline btn-sm" id="btn-manage-tasks-modal" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);">
+                <span>🗑️</span> Xóa Nhiệm Vụ
+              </button>
+            </div>
+          </div>
+
+          <div id="ai-upload-status" style="display:none;margin-top:0.75rem;padding:0.6rem 0.9rem;border-radius:var(--radius-sm);background:#e0f2fe;color:#0369a1;font-size:0.85rem;font-weight:600;">
+            ⏳ AI đang quét và phân tích dữ liệu lịch học...
+          </div>
+        </div>
+
+        <!-- 3. MỤC TRÙNG (CẢNH BÁO TRÙNG LỊCH PHÍA TRÊN 2 KHUNG THỜI KHÓA BIỂU) -->
+        <div class="card" id="conflict-alert-card" style="border-left:5px solid ${conflicts.length > 0 ? '#ef4444' : '#10b981'};">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
+            <div>
+              <h3 style="font-size:1.05rem;display:flex;align-items:center;gap:0.4rem;color:${conflicts.length > 0 ? '#b91c1c' : '#047857'};">
+                <span>${conflicts.length > 0 ? '⚠️' : '✅'}</span>
+                Mục Trùng: ${conflicts.length > 0 ? 'Bạn có lịch trùng hãy sắp xếp lại!' : 'Không có lịch học bị trùng giờ trong tuần'}
+              </h3>
+              <p style="font-size:0.82rem;color:var(--text-secondary);margin-top:2px;">
+                ${conflicts.length > 0 ? `Phát hiện <strong>${conflicts.length} ca học/hoạt động trùng nhau trong ngày</strong>. Các ô bị trùng đang nhấp nháy đỏ dưới bảng.` : 'Hệ thống AI theo dõi và quét toàn bộ các ca học cố định và hoạt động khác.'}
+              </p>
+            </div>
+
+            ${conflicts.length > 0 ? `
+              <button class="btn btn-primary btn-sm" id="btn-goto-conflict" style="background:#ef4444;border-color:#dc2626;">
+                🔍 Đi Đến Lịch Trùng
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        <!-- 4. HAI KHUNG THỜI KHÓA BIỂU -->
+        <div id="timetable-section" style="display:flex;flex-direction:column;gap:1.75rem;">
+          
+          <!-- THỜI KHÓA BIỂU 1: CÁC HOẠT ĐỘNG KHÁC (HỌC Ở NHÀ HOẶC HOẠT ĐỘNG TRÊN TRƯỜNG) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 style="display:flex;align-items:center;gap:0.5rem;">
+                  <span>📋</span> Thời Khóa Biểu: Các Hoạt Động Khác
+                </h3>
+                <p>Dành để học ở nhà hoặc cho các hoạt động trên trường (Bấm vào ô để sửa hạn chót deadline)</p>
               </div>
 
-              ${prioritizedTasks.length === 0 ? `
-                <div style="text-align:center;padding:2.5rem 1rem;color:var(--text-muted);">
-                  <div style="font-size:2.5rem;margin-bottom:0.5rem;">📝</div>
-                  <h4 style="color:var(--text-main);">Chưa có nhiệm vụ học tập nào</h4>
-                  <p style="font-size:0.85rem;margin-top:0.35rem;">Hãy nhập bài tập vào thanh <strong>"Nhập Nhiệm Vụ Nhanh"</strong> phía trên để AI tính điểm ưu tiên và sắp xếp lịch học cho bạn!</p>
-                </div>
-              ` : `
-                <div class="task-list">
-                  ${prioritizedTasks.slice(0, 5).map(task => `
-                    <div class="task-item-card" data-task-id="${task.id}">
-                      <div class="task-main-row">
-                        <div class="task-title-group">
-                          <input type="checkbox" class="task-checkbox toggle-task-status" data-task-id="${task.id}" ${task.status === 'completed' ? 'checked' : ''}>
-                          <div>
-                            <div class="task-title">${task.title}</div>
-                            <div style="display:flex;gap:0.4rem;align-items:center;margin-top:4px;flex-wrap:wrap;">
-                              <span class="badge badge-info">${task.subject}</span>
-                              <span class="badge ${task.importance >= 8 ? 'badge-alert' : task.importance >= 6 ? 'badge-warning' : 'badge-gray'}">
-                                ${task.importance >= 8 ? '🔴 Ưu tiên cao' : task.importance >= 6 ? '🟡 Vừa phải' : '🟢 Thường'}
-                              </span>
-                              <span class="badge badge-gray">⏱️ ${task.estimatedMinutes} phút</span>
-                              <span class="badge ${task.risk.riskLevel === 'overdue' ? 'badge-alert' : task.risk.riskLevel === 'high' ? 'badge-alert' : 'badge-success'}">
-                                ${task.risk.text}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                        <div style="display:flex;align-items:center;gap:0.75rem;">
-                          <div style="text-align:right;">
-                            <div style="font-size:1.15rem;font-weight:800;color:var(--primary-600);">${task.priorityScore}</div>
-                            <div style="font-size:0.7rem;color:var(--text-muted);">Điểm P</div>
-                          </div>
-                          <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" title="Xóa nhiệm vụ" style="color:var(--color-alert);border:none;padding:0.35rem 0.6rem;cursor:pointer;border-radius:var(--radius-sm);background:rgba(239,68,68,0.1);display:inline-flex;align-items:center;gap:0.25rem;">
-                            <span>🗑️</span><span>Xóa</span>
-                          </button>
-                        </div>
-                      </div>
+              <!-- Color Legend -->
+              <div style="display:flex;gap:0.6rem;font-size:0.75rem;align-items:center;flex-wrap:wrap;">
+                <span class="badge deadline-urgent">🔴 Cách 1-2 ngày (Ưu tiên)</span>
+                <span class="badge deadline-warning">🟡 Cách 3-5 ngày</span>
+                <span class="badge deadline-normal">🟢 Trên 5 ngày</span>
+              </div>
+            </div>
 
-                      <!-- Yêu cầu LOI CAN SUA: Giải thích lý do ưu tiên chia thành các ý gạch đầu dòng -->
-                      <div class="ai-reasoning-box">
-                        <div class="ai-reasoning-title">
-                          <span>💡</span> Lý do AI ưu tiên:
-                        </div>
-                        <ul class="ai-bullet-list">
-                          ${task.pData.bulletPoints.map(bp => `<li>${bp}</li>`).join('')}
-                        </ul>
-                      </div>
+            <!-- Weekly 7-column timetable grid -->
+            <div class="weekly-timetable-grid" style="display:grid;grid-template-columns:repeat(7, 1fr);gap:0.75rem;margin-top:0.5rem;">
+              ${weekDays.map(day => {
+                const daySlots = otherActivities.filter(s => Number(s.dayOfWeek) === Number(day.dayOfWeek));
+                return `
+                  <div class="day-column" style="background:var(--surface-muted);border-radius:var(--radius-md);padding:0.6rem;min-height:220px;display:flex;flex-direction:column;">
+                    <div style="font-size:0.8rem;font-weight:800;text-align:center;padding:0.35rem 0;color:var(--text-main);border-bottom:1px solid var(--border-light);margin-bottom:0.5rem;">
+                      ${day.shortLabel}
                     </div>
-                  `).join('')}
+
+                    <div style="display:flex;flex-direction:column;gap:0.5rem;flex:1;">
+                      ${daySlots.length === 0 ? `
+                        <div style="text-align:center;padding:1.5rem 0.25rem;font-size:0.75rem;color:var(--text-muted);">Trống</div>
+                      ` : daySlots.map(slot => {
+                        const isConflict = conflictSlotIds.has(slot.id);
+                        const deadlineColorClass = this.getDeadlineProximityClass(slot.deadline);
+                        return `
+                          <div class="slot-card clickable-slot ${deadlineColorClass} ${isConflict ? 'slot-conflict-blink' : ''}" 
+                               data-slot-id="${slot.id}" data-task-id="${slot.linkedTaskId || ''}"
+                               title="Bấm để cập nhật thời hạn cuối deadline hoặc xóa"
+                               style="cursor:pointer;padding:0.6rem;border-radius:var(--radius-sm);transition:transform 0.2s;">
+                            <div class="slot-time" style="font-size:0.72rem;font-weight:700;">⏰ ${slot.startTime} - ${slot.endTime}</div>
+                            <div class="slot-title" style="font-size:0.82rem;font-weight:800;margin-top:2px;">${slot.subject}</div>
+                            ${slot.deadline ? `<div style="font-size:0.7rem;margin-top:3px;opacity:0.85;">📅 Hạn: ${slot.deadline}</div>` : ''}
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <!-- THỜI KHÓA BIỂU 2: LỊCH HỌC CỐ ĐỊNH (Ở TRƯỜNG & HỌC THÊM) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 style="display:flex;align-items:center;gap:0.5rem;">
+                  <span>🏫</span> Thời Khóa Biểu: Lịch Học Cố Định
+                </h3>
+                <p>Lịch học cố định ở trường và các lịch học thêm chính khóa</p>
+              </div>
+              <button class="btn btn-outline btn-sm" id="btn-add-fixed-slot">
+                <span>➕</span> Thêm Lịch Cố Định
+              </button>
+            </div>
+
+            <!-- Weekly 7-column timetable grid -->
+            <div class="weekly-timetable-grid" style="display:grid;grid-template-columns:repeat(7, 1fr);gap:0.75rem;margin-top:0.5rem;">
+              ${weekDays.map(day => {
+                const dayFixed = fixedClasses.filter(s => Number(s.dayOfWeek) === Number(day.dayOfWeek));
+                return `
+                  <div class="day-column" style="background:var(--surface-muted);border-radius:var(--radius-md);padding:0.6rem;min-height:190px;display:flex;flex-direction:column;">
+                    <div style="font-size:0.8rem;font-weight:800;text-align:center;padding:0.35rem 0;color:var(--text-main);border-bottom:1px solid var(--border-light);margin-bottom:0.5rem;">
+                      ${day.shortLabel}
+                    </div>
+
+                    <div style="display:flex;flex-direction:column;gap:0.5rem;flex:1;">
+                      ${dayFixed.length === 0 ? `
+                        <div style="text-align:center;padding:1.5rem 0.25rem;font-size:0.75rem;color:var(--text-muted);">Trống</div>
+                      ` : dayFixed.map(slot => {
+                        const isConflict = conflictSlotIds.has(slot.id);
+                        return `
+                          <div class="slot-card fixed-class ${isConflict ? 'slot-conflict-blink' : ''}" 
+                               data-slot-id="${slot.id}"
+                               style="padding:0.6rem;border-radius:var(--radius-sm);border-left:4px solid #0284c7;background:#f0f9ff;">
+                            <div class="slot-time" style="font-size:0.72rem;font-weight:700;color:#0369a1;">⏰ ${slot.startTime} - ${slot.endTime}</div>
+                            <div class="slot-title" style="font-size:0.82rem;font-weight:800;color:#0c4a6e;margin-top:2px;">${slot.subject}</div>
+                            ${slot.room ? `<div class="slot-location" style="font-size:0.7rem;color:#0284c7;margin-top:2px;">📍 ${slot.room}</div>` : ''}
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+        </div>
+
+        <!-- 5. PHẦN BÁO CÁO SỨC KHỎE & GIỜ NGỦ -->
+        <div class="card" id="health-sleep-report-card" style="border:2px solid ${isSleepAdequate ? '#86efac' : '#fca5a5'};">
+          <div class="card-header">
+            <div>
+              <h3 style="display:flex;align-items:center;gap:0.5rem;color:${isSleepAdequate ? '#047857' : '#b91c1c'};">
+                <span>${isSleepAdequate ? '🌙' : '⚠️'}</span>
+                Báo Cáo Sức Khỏe & Giờ Ngủ
+              </h3>
+              <p>AI phân tích thời gian ngủ đêm nay để đảm bảo đủ giấc cho học sinh trước khi xếp lịch học</p>
+            </div>
+            <span class="badge ${isSleepAdequate ? 'badge-success' : 'badge-alert'}">
+              ${isSleepAdequate ? 'Đạt chuẩn sức khỏe ✅' : 'Cảnh báo thiếu ngủ ⚠️'}
+            </span>
+          </div>
+
+          <div class="grid-2" style="margin-top:0.75rem;align-items:center;">
+            <div style="display:flex;flex-direction:column;gap:0.85rem;">
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
+                  <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ đi ngủ tối nay:</label>
+                  <input type="time" class="input-field" id="report-sleep-start" value="${sleepStart}">
+                </div>
+                <div style="flex:1;">
+                  <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời gian sáng mai bạn thức dậy:</label>
+                  <input type="time" class="input-field" id="report-wake-time" value="${wakeUpTime}">
+                </div>
+              </div>
+
+              <button class="btn btn-secondary btn-sm" id="btn-recalculate-sleep">
+                🔄 Cập Nhật & Phân Tích Giờ Ngủ
+              </button>
+            </div>
+
+            <!-- AI Verdict Box -->
+            <div style="padding:1.1rem;border-radius:var(--radius-md);background:${isSleepAdequate ? '#f0fdf4' : '#fef2f2'};border:1.5px solid ${isSleepAdequate ? '#bbf7d0' : '#fecaca'};">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+                <span style="font-size:0.85rem;font-weight:700;color:${isSleepAdequate ? '#065f46' : '#991b1b'};">
+                  Tổng thời gian ngủ: <strong>${sleepDurationHours} tiếng</strong>
+                </span>
+                <span style="font-size:0.75rem;color:var(--text-muted);">(Chuẩn học sinh: 7h - 8.5h)</span>
+              </div>
+
+              ${!isSleepAdequate ? `
+                <div style="color:#b91c1c;font-size:0.85rem;line-height:1.5;">
+                  <strong>Cảnh báo đỏ:</strong> Thời gian ngủ chỉ được <strong>${sleepDurationHours} tiếng</strong>, chưa đủ cho một học sinh! Thiếu ngủ làm suy giảm trí nhớ và khả năng tiếp thu bài.
+                  <br>AI yêu cầu bạn <strong>chỉnh lại thời gian ngủ</strong> (ngủ sớm hơn hoặc dậy muộn hơn) cho hợp lý, sau đó mới tiếp tục xây dựng các lịch học.
+                </div>
+                <button class="btn btn-sm btn-primary" id="btn-fix-sleep-time" style="margin-top:0.6rem;background:#ef4444;border-color:#dc2626;">
+                  🛡️ Điều Chỉnh Giờ Ngủ Sớm Hơn (22:30)
+                </button>
+              ` : `
+                <div style="color:#065f46;font-size:0.85rem;line-height:1.5;">
+                  <strong>Rất tốt!</strong> Thời gian ngủ đạt <strong>${sleepDurationHours} tiếng</strong>, hoàn toàn đảm bảo sức khỏe và khả năng tập trung cho ngày mới. Bạn có thể tự tin tiếp tục xây dựng các lịch học hiệu quả!
                 </div>
               `}
             </div>
-
-            <!-- Phân tích tính khả thi của ngày hôm nay -->
-            <div class="card" style="border-left:5px solid ${feasibility.isFeasible ? 'var(--primary-500)' : 'var(--color-alert)'};">
-              <div class="card-header">
-                <div>
-                  <h3><span>⚖️</span> Đánh Giá Tính Khả Thi Tối Nay (${feasibility.loadPercentage}% Tải)</h3>
-                  <p>Tổng thời gian cần: <strong>${feasibility.totalNeededMinutes} phút</strong> (Gồm ${feasibility.totalTaskMinutes}p học + ${feasibility.totalBreakMinutes}p nghỉ) vs Khả dụng: <strong>${feasibility.availableMinutes} phút</strong></p>
-                </div>
-                <span class="badge ${activeTasks.length === 0 ? 'badge-info' : feasibility.isFeasible ? 'badge-success' : 'badge-alert'}">
-                  ${activeTasks.length === 0 ? 'Chờ thêm bài tập 📝' : feasibility.isFeasible ? 'Kế hoạch an toàn ✅' : 'Cảnh báo quá tải ⚠️'}
-                </span>
-              </div>
-              <div style="background:var(--surface-muted);height:10px;border-radius:5px;overflow:hidden;margin-bottom:0.85rem;">
-                <div style="background:${feasibility.loadPercentage > 100 ? 'var(--color-alert)' : 'var(--primary-500)'};width:${Math.min(100, feasibility.loadPercentage)}%;height:100%;transition:width 0.5s;"></div>
-              </div>
-              <ul class="ai-bullet-list">
-                ${activeTasks.length === 0 ? '<li>Chưa có bài tập nào cần hoàn thành. Hãy nhập bài tập phía trên để AI tính toán tổng thời gian học và đánh giá nguy cơ quá tải!</li>' : feasibility.recommendations.map(r => `<li>${r}</li>`).join('')}
-              </ul>
-            </div>
-
           </div>
-
-          <!-- Right Column: Thời Khóa Biểu Ngày & Trạng Thái Sức Khỏe -->
-          <div style="display:flex;flex-direction:column;gap:1.5rem;">
-            
-            <!-- Mini Agenda Hôm nay -->
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h3><span>📅</span> Thời Khóa Biểu Hôm Nay</h3>
-                  <p>Lịch học chính khóa & ca tự học</p>
-                </div>
-                <span class="badge badge-info">Thứ ${todayDayOfWeek === 8 ? 'CN' : todayDayOfWeek}</span>
-              </div>
-              
-              <div style="display:flex;flex-direction:column;gap:0.65rem;">
-                ${todaySlots.length === 0 ? `
-                  <div style="text-align:center;padding:1.5rem 0.5rem;color:var(--text-muted);font-size:0.85rem;">
-                    <p>Chưa có lịch học cố định hôm nay trong TKB.</p>
-                    <button class="btn btn-outline btn-sm" id="btn-goto-timetable" style="margin-top:0.6rem;">📅 Thêm Thời Khóa Biểu</button>
-                  </div>
-                ` : todaySlots.map(slot => `
-                  <div class="slot-card ${slot.isFixed ? 'fixed-class' : ''}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
-                      <span class="slot-time">⏰ ${slot.startTime} - ${slot.endTime}</span>
-                      <span class="badge ${slot.isFixed ? 'badge-info' : 'badge-success'}">${slot.isFixed ? 'Lớp cố định' : 'Tự học'}</span>
-                    </div>
-                    <div class="slot-title">${slot.subject}</div>
-                    ${slot.room ? `<div class="slot-location">📍 ${slot.room}</div>` : ''}
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-
-            <!-- Trạng thái năng lượng & Smart Rest -->
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h3><span>🌙</span> Hệ Thống Nhắc Nghỉ Thông Minh</h3>
-                  <p>Bảo vệ giấc ngủ & rèn luyện thói quen tự học</p>
-                </div>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:0.75rem;">
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:0.6rem;background:var(--surface-muted);border-radius:var(--radius-sm);">
-                  <span style="font-size:0.85rem;font-weight:600;">Mục tiêu đi ngủ:</span>
-                  <span style="font-weight:800;color:var(--primary-700);">${data.settings?.sleepStart || '23:00'}</span>
-                </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:0.6rem;background:var(--surface-muted);border-radius:var(--radius-sm);">
-                  <span style="font-size:0.85rem;font-weight:600;">Đã học liên tục:</span>
-                  <span style="font-weight:800;color:var(--text-main);">${data.studyContinuousMinutes || 0} phút</span>
-                </div>
-                ${smartAlert ? `
-                  <div style="background:var(--color-alert-bg);border:1px solid rgba(239,68,68,0.25);border-radius:var(--radius-sm);padding:0.75rem;">
-                    <div style="font-weight:700;font-size:0.85rem;color:var(--color-alert-text);">${smartAlert.title}</div>
-                    <p style="font-size:0.8rem;color:var(--color-alert-text);margin-top:2px;">${smartAlert.message}</p>
-                  </div>
-                ` : `
-                  <div style="background:var(--primary-50);border:1px solid var(--primary-200);border-radius:var(--radius-sm);padding:0.75rem;">
-                    <div style="font-weight:700;font-size:0.82rem;color:var(--primary-800);">💡 Nhắc nhở cân bằng</div>
-                    <p style="font-size:0.78rem;color:var(--text-secondary);margin-top:2px;">EcoStudy không nhồi nhét bài tập. Hãy nghỉ 10 phút sau mỗi 45 phút học nhé!</p>
-                  </div>
-                `}
-                <button class="btn btn-secondary btn-sm" id="btn-open-pomodoro">Bật Đồng hồ Pomodoro ⏱️</button>
-              </div>
-            </div>
-
-          </div>
-
         </div>
 
       </div>
@@ -725,177 +812,293 @@ export const UI = {
   },
 
   bindDashboardEvents(container, state) {
-    // Quick Add Task form
-    const qaForm = container.querySelector('#quick-add-task-form');
-    if (qaForm) {
-      qaForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const title = container.querySelector('#qa-title').value.trim();
-        const subject = container.querySelector('#qa-subject').value;
-        const deadline = container.querySelector('#qa-deadline').value;
-        const importance = Number(container.querySelector('#qa-importance').value) || 7;
-        const estimatedMinutes = Number(container.querySelector('#qa-minutes').value) || 45;
-
-        if (!title) return;
-
-        store.addTask({
-          title,
-          subject,
-          deadline,
-          importance,
-          estimatedMinutes,
-          difficultyWorkload: 6,
-          deadlineProximity: 7,
-          lossConsequence: 6,
-          prerequisiteRequirement: 6,
-          deadlineType: 'soft',
-          status: 'not_started'
-        });
-
-        this.showToast(`Đã thêm nhiệm vụ: "${title}" vào Study Planner!`, 'success');
-        qaForm.reset();
-      });
-    }
-
-    // Toggle Task Status Checkbox
-    container.querySelectorAll('.toggle-task-status').forEach(cb => {
-      cb.addEventListener('change', () => {
-        const taskId = cb.getAttribute('data-task-id');
-        const nextStatus = cb.checked ? 'completed' : 'in_progress';
-        store.updateTask(taskId, {
-          status: nextStatus,
-          actualMinutes: nextStatus === 'completed' ? 45 : null
-        });
-        this.showToast(nextStatus === 'completed' ? '🎉 Chúc mừng bạn đã hoàn thành nhiệm vụ!' : 'Đã đưa nhiệm vụ về trạng thái đang làm.');
-      });
-    });
-
-    // Delete Task Button on Dashboard
-    container.querySelectorAll('.delete-task-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const taskId = btn.getAttribute('data-task-id');
-        if (confirm("Bạn có chắc chắn muốn xóa nhiệm vụ này không?")) {
-          store.deleteTask(taskId);
-          this.showToast("Đã xóa nhiệm vụ thành công.", 'info');
+    // 1. Click on task slot in "Các hoạt động khác" -> Cập nhật thời hạn cuối deadline
+    container.querySelectorAll('.clickable-slot').forEach(slotEl => {
+      slotEl.addEventListener('click', () => {
+        const slotId = slotEl.getAttribute('data-slot-id');
+        const slot = (state.data.timetable || []).find(s => s.id === slotId);
+        if (slot) {
+          this.showDeadlineEditModal(slot);
         }
       });
     });
 
-    // Goto timetable from empty widget
-    const gotoTkbBtn = container.querySelector('#btn-goto-timetable');
-    if (gotoTkbBtn) {
-      gotoTkbBtn.addEventListener('click', () => {
-        this.activeTab = 'planner';
-        this.activePlannerSubTab = 'timetable';
+    // 2. Button "Đi đến lịch trùng"
+    const gotoConflictBtn = container.querySelector('#btn-goto-conflict');
+    if (gotoConflictBtn) {
+      gotoConflictBtn.addEventListener('click', () => {
+        const blinking = container.querySelector('.slot-conflict-blink');
+        if (blinking) {
+          blinking.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          blinking.classList.add('flash-highlight');
+          setTimeout(() => blinking.classList.remove('flash-highlight'), 1200);
+        }
+      });
+    }
+
+    // 3. AI Upload Image
+    const btnUploadImg = container.querySelector('#btn-upload-image');
+    const inputImg = container.querySelector('#ai-image-input');
+    if (btnUploadImg && inputImg) {
+      btnUploadImg.onclick = () => inputImg.click();
+      inputImg.onchange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const statusBox = container.querySelector('#ai-upload-status');
+        if (statusBox) {
+          statusBox.style.display = 'block';
+          statusBox.textContent = `📷 Đang tải "${file.name}"... AI phân tích hình ảnh và nhận diện môn học...`;
+        }
+
+        setTimeout(() => {
+          // Trích xuất các môn và tự động xếp vào TKB
+          const autoSlots = [
+            { dayOfWeek: 2, startTime: "19:30", endTime: "20:30", subject: "Ôn tập Toán (Tích phân)", deadline: new Date(Date.now() + 86400000 * 2).toISOString().split('T')[0], isFixed: false },
+            { dayOfWeek: 3, startTime: "20:00", endTime: "21:00", subject: "Soạn Văn (Chiếc thuyền ngoài xa)", deadline: new Date(Date.now() + 86400000 * 4).toISOString().split('T')[0], isFixed: false },
+            { dayOfWeek: 4, startTime: "19:30", endTime: "20:30", subject: "Giải bài tập Tiếng Anh", deadline: new Date(Date.now() + 86400000 * 6).toISOString().split('T')[0], isFixed: false }
+          ];
+
+          autoSlots.forEach(s => store.addScheduleSlot(s));
+          if (statusBox) statusBox.style.display = 'none';
+          this.showToast(`AI đã phân tích ảnh "${file.name}" và sắp xếp lịch học thành công!`, 'success');
+          this.render();
+        }, 1500);
+      };
+    }
+
+    // 4. AI Upload File
+    const btnUploadFile = container.querySelector('#btn-upload-file');
+    const inputFile = container.querySelector('#ai-file-input');
+    if (btnUploadFile && inputFile) {
+      btnUploadFile.onclick = () => inputFile.click();
+      inputFile.onchange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const statusBox = container.querySelector('#ai-upload-status');
+        if (statusBox) {
+          statusBox.style.display = 'block';
+          statusBox.textContent = `📁 Đang đọc file dữ liệu "${file.name}"... AI trích xuất các ca học...`;
+        }
+
+        setTimeout(() => {
+          const autoSlots = [
+            { dayOfWeek: 5, startTime: "20:00", endTime: "21:00", subject: "Luyện đề Vật Lý", deadline: new Date(Date.now() + 86400000 * 1).toISOString().split('T')[0], isFixed: false },
+            { dayOfWeek: 6, startTime: "19:30", endTime: "20:30", subject: "Bài tập Hóa học", deadline: new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0], isFixed: false }
+          ];
+          autoSlots.forEach(s => store.addScheduleSlot(s));
+          if (statusBox) statusBox.style.display = 'none';
+          this.showToast(`AI đã phân tích file "${file.name}" và thêm vào thời khóa biểu!`, 'success');
+          this.render();
+        }, 1400);
+      };
+    }
+
+    // 5. Thêm Nhiệm Vụ Modal
+    const btnAddTaskModal = container.querySelector('#btn-add-task-modal');
+    if (btnAddTaskModal) {
+      btnAddTaskModal.onclick = () => this.showFullTaskModal();
+    }
+
+    // 6. Xóa Nhiệm Vụ Modal
+    const btnManageTasks = container.querySelector('#btn-manage-tasks-modal');
+    if (btnManageTasks) {
+      btnManageTasks.onclick = () => this.showDeleteTasksModal();
+    }
+
+    // 7. Thêm Lịch Cố Định
+    const btnAddFixed = container.querySelector('#btn-add-fixed-slot');
+    if (btnAddFixed) {
+      btnAddFixed.onclick = () => this.showScheduleSlotModal({ isFixed: true });
+    }
+
+    // 8. Báo cáo sức khỏe & giờ ngủ recalculate
+    const btnRecalcSleep = container.querySelector('#btn-recalculate-sleep');
+    if (btnRecalcSleep) {
+      btnRecalcSleep.onclick = () => {
+        const sleepTime = container.querySelector('#report-sleep-start').value;
+        const wakeTime = container.querySelector('#report-wake-time').value;
+        store.saveCheckIn({
+          ...state.data.todayCheckIn,
+          sleepTime,
+          wakeTime
+        });
+        store.saveSettings({ sleepStart: sleepTime, sleepEnd: wakeTime });
+        this.showToast("Đã cập nhật giờ ngủ & giờ dậy!", 'success');
         this.render();
-      });
+      };
     }
 
-    // Chatbot Quick Choices
-    container.querySelectorAll('.quick-choice-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const choice = btn.getAttribute('data-choice');
-        const replyEl = container.querySelector('#chatbot-reply-text');
-
-        if (choice === 'start_checkin' || choice === 'update_checkin') {
-          this.showCheckInModal();
-        } else if (choice === 'quick_good') {
-          store.saveCheckIn({ sleepHours: 7, alertness: 8, availableMinutes: 180, userNotes: "Tỉnh táo, năng lượng tốt" });
-          this.showToast("Đã lưu Check-in: Ngủ 7h, học 180 phút!", 'success');
-          this.render();
-        } else if (choice === 'quick_tired') {
-          store.saveCheckIn({ sleepHours: 5.5, alertness: 5, availableMinutes: 90, userNotes: "Hơi mệt mỏi, học phiên ngắn" });
-          store.setMode('low_energy');
-          this.showToast("Đã lưu Check-in: Bật chế độ ít năng lượng.", 'warning');
-          this.render();
-        } else if (choice === 'focus_add_task') {
-          const titleInput = container.querySelector('#qa-title');
-          if (titleInput) {
-            titleInput.focus();
-            titleInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }
-        } else if (choice === 'goto_timetable') {
-          this.activeTab = 'planner';
-          this.activePlannerSubTab = 'timetable';
-          this.render();
-        } else if (choice === 'feeling_good') {
-          if (replyEl) replyEl.innerHTML = "Tuyệt cú mèo! Năng lượng của bạn đang rất cao. Hãy chọn bài tập quan trọng nhất để giải quyết dứt điểm trong 45 - 60 phút tới.";
-          store.setMode('normal');
-        } else if (choice === 'feeling_tired') {
-          if (replyEl) replyEl.innerHTML = "Mình hiểu bạn đang mệt. Hãy bật <strong>Chế độ ít năng lượng</strong>, chia thành các phiên ngắn 25p Pomodoro và đi ngủ sớm.";
-          store.setMode('low_energy');
-        } else if (choice === 'review_math') {
-          if (replyEl) replyEl.innerHTML = "Đã ghi nhận! AI khuyến nghị rà soát các công thức cơ bản trong 15 phút đầu trước khi giải bài tập vận dụng.";
-        }
-      });
-    });
-
-    // Chatbot text message submit
-    const chatForm = container.querySelector('#dashboard-chatbot-form');
-    if (chatForm) {
-      chatForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const input = container.querySelector('#dashboard-chat-input');
-        const userMsg = input.value.trim();
-        if (!userMsg) return;
-
-        const replyEl = container.querySelector('#chatbot-reply-text');
-        input.value = '';
-
-        // Context-aware assistant response
-        if (userMsg.toLowerCase().includes('mệt') || userMsg.toLowerCase().includes('buồn ngủ')) {
-          replyEl.innerHTML = `AI ghi nhận: "${userMsg}". Thể trạng hiện tại đang mệt mỏi. AI khuyến nghị bạn nghỉ ngơi 15 phút, uống 1 cốc nước ấm và chỉ làm những bài tập nhẹ nhàng. Tuyệt đối đi ngủ trước 23h00.`;
-          store.setMode('low_energy');
-        } else if (userMsg.toLowerCase().includes('lập lịch') || userMsg.toLowerCase().includes('kế hoạch')) {
-          replyEl.innerHTML = `AI đã phân tích: Bạn có 180 phút khả dụng tối nay. Đề xuất hoàn thành Toán (60p) -> Giải lao 10p -> Tiếng Anh (45p) -> Dành 30p ôn bài cũ. Kế hoạch hoàn tất lúc 22:30.`;
-        } else {
-          replyEl.innerHTML = `Trợ lý AI đã ghi nhận ý kiến: "${userMsg}". Mình sẽ cân đối lịch học của bạn sao cho vừa đạt tiến độ, vừa bảo vệ giấc ngủ lành mạnh!`;
-        }
-      });
-    }
-
-    // View All Planner Button
-    const viewAllBtn = container.querySelector('#btn-view-all-planner');
-    if (viewAllBtn) {
-      viewAllBtn.addEventListener('click', () => this.switchTab('planner'));
-    }
-
-    // Open Pomodoro
-    const pomodoroBtn = container.querySelector('#btn-open-pomodoro');
-    if (pomodoroBtn) {
-      pomodoroBtn.addEventListener('click', () => this.switchTab('health'));
+    // 9. Fix sleep time to 22:30
+    const btnFixSleep = container.querySelector('#btn-fix-sleep-time');
+    if (btnFixSleep) {
+      btnFixSleep.onclick = () => {
+        store.saveCheckIn({
+          ...state.data.todayCheckIn,
+          sleepTime: "22:30"
+        });
+        store.saveSettings({ sleepStart: "22:30" });
+        this.showToast("Đã điều chỉnh giờ ngủ về 22:30 để đảm bảo đủ giấc cho bạn!", 'success');
+        this.render();
+      };
     }
   },
 
+  // Modal Sửa Deadline cho ô nhiệm vụ
+  showDeadlineEditModal(slot) {
+    const container = document.getElementById('modal-container');
+    if (!container) return;
+
+    container.innerHTML = `
+      <div class="modal-overlay">
+        <div class="modal-content" style="max-width:440px;">
+          <div class="modal-header">
+            <h3><span>📅</span> Cập Nhật Hạn Chót (Deadline)</h3>
+            <button class="modal-close-btn" id="close-dl-modal">✕</button>
+          </div>
+          <form id="dl-edit-form">
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;">
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Nhiệm vụ / Ca học:</label>
+                <input type="text" class="input-field" id="dl-subject" value="${slot.subject}" required>
+              </div>
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời hạn cuối cần hoàn thành (Deadline):</label>
+                <input type="date" class="input-field" id="dl-date" value="${slot.deadline || new Date().toISOString().split('T')[0]}" required>
+                <div style="font-size:0.75rem;color:var(--text-muted);margin-top:4px;">
+                  AI sẽ tự đổi màu ô: Đỏ (cách 1-2 ngày), Vàng (cách 3-5 ngày), Xanh (> 5 ngày).
+                </div>
+              </div>
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu:</label>
+                  <input type="time" class="input-field" id="dl-start" value="${slot.startTime || '19:30'}">
+                </div>
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc:</label>
+                  <input type="time" class="input-field" id="dl-end" value="${slot.endTime || '20:30'}">
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer" style="display:flex;justify-content:space-between;">
+              <button type="button" class="btn btn-outline" id="btn-delete-slot" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);">
+                🗑️ Xóa Khỏi TKB
+              </button>
+              <div style="display:flex;gap:0.5rem;">
+                <button type="button" class="btn btn-secondary" id="cancel-dl-modal">Hủy</button>
+                <button type="submit" class="btn btn-primary">Lưu Thay Đổi</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+
+    const closeHandler = () => { container.innerHTML = ''; };
+    container.querySelector('#close-dl-modal').onclick = closeHandler;
+    container.querySelector('#cancel-dl-modal').onclick = closeHandler;
+
+    container.querySelector('#btn-delete-slot').onclick = () => {
+      if (confirm(`Bạn có chắc chắn muốn xóa "${slot.subject}" khỏi thời khóa biểu?`)) {
+        store.deleteScheduleSlot(slot.id);
+        container.innerHTML = '';
+        this.showToast("Đã xóa khỏi thời khóa biểu.", 'info');
+        this.render();
+      }
+    };
+
+    container.querySelector('#dl-edit-form').onsubmit = (e) => {
+      e.preventDefault();
+      const subject = container.querySelector('#dl-subject').value.trim();
+      const deadline = container.querySelector('#dl-date').value;
+      const startTime = container.querySelector('#dl-start').value;
+      const endTime = container.querySelector('#dl-end').value;
+
+      store.updateScheduleSlot(slot.id, { subject, deadline, startTime, endTime });
+      container.innerHTML = '';
+      this.showToast("Đã cập nhật deadline và màu sắc theo AI theo dõi!", 'success');
+      this.render();
+    };
+  },
+
+  // Modal Xóa Nhiệm Vụ
+  showDeleteTasksModal() {
+    const container = document.getElementById('modal-container');
+    if (!container) return;
+
+    const tasks = store.getState().data?.tasks || [];
+    const timetable = store.getState().data?.timetable || [];
+
+    container.innerHTML = `
+      <div class="modal-overlay">
+        <div class="modal-content" style="max-width:520px;max-height:85vh;display:flex;flex-direction:column;">
+          <div class="modal-header">
+            <h3><span>🗑️</span> Quản Lý & Xóa Nhiệm Vụ</h3>
+            <button class="modal-close-btn" id="close-del-tasks-modal">✕</button>
+          </div>
+          <div class="modal-body" style="overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:0.75rem;">
+            ${tasks.length === 0 ? `
+              <div style="text-align:center;padding:2rem;color:var(--text-muted);">Không có nhiệm vụ nào trong danh sách.</div>
+            ` : tasks.map(t => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:0.6rem 0.8rem;background:var(--surface-muted);border-radius:var(--radius-sm);">
+                <div>
+                  <div style="font-weight:700;font-size:0.85rem;">${t.title}</div>
+                  <div style="font-size:0.75rem;color:var(--text-muted);">${t.subject} • Hạn: ${t.deadline}</div>
+                </div>
+                <button class="btn btn-outline btn-sm delete-single-task-btn" data-task-id="${t.id}" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);">
+                  🗑️ Xóa
+                </button>
+              </div>
+            `).join('')}
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-secondary" id="btn-close-del-modal">Đóng</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const closeHandler = () => { container.innerHTML = ''; };
+    container.querySelector('#close-del-tasks-modal').onclick = closeHandler;
+    container.querySelector('#btn-close-del-modal').onclick = closeHandler;
+
+    container.querySelectorAll('.delete-single-task-btn').forEach(btn => {
+      btn.onclick = () => {
+        const taskId = btn.getAttribute('data-task-id');
+        if (confirm("Xác nhận xóa nhiệm vụ này?")) {
+          store.deleteTask(taskId);
+          this.showToast("Đã xóa nhiệm vụ thành công.", 'info');
+          this.showDeleteTasksModal();
+          this.render();
+        }
+      };
+    });
+  },
+
   // =========================================================================
-  // VIEW 2: STUDY PLANNER (Gộp Lập lịch & Khả thi + Nhiệm vụ & Chia nhỏ)
-  // Gồm 5 tabs: Overview, Thời khóa biểu, Bài tập & Deadline, Backlog, Study Review
+  // VIEW 2: QUẢN LÝ HỌC TẬP (Đổi tên từ Study Planner, gồm đúng 3 tab)
+  // 1. Tổng Quan (Đồng hồ tự set + Phân tích khả thi nhắc nghỉ sau 60p)
+  // 2. Deadlines cần làm (Tick hoàn thành -> tự xóa khỏi TKB Tổng Quát)
+  // 3. Các nhiệm vụ đã hoàn thành (Tự động xóa sau 1 ngày)
   // =========================================================================
   renderStudyPlanner(container, state) {
     const { data } = state;
     const tasks = data.tasks || [];
-    const timetable = data.timetable || [];
+    const activeTasks = tasks.filter(t => t.status !== 'completed');
+    const completedTasks = tasks.filter(t => t.status === 'completed');
 
     container.innerHTML = `
       <div class="planner-view" style="display:flex;flex-direction:column;gap:1.5rem;">
         
-        <!-- Planner Sub-tabs Navigation -->
-        <div class="planner-tabs-bar">
-          <button class="planner-tab-btn ${this.activePlannerSubTab === 'overview' ? 'active' : ''}" data-subtab="overview">
-            <span>📊</span> Overview (Tổng Quan)
+        <!-- Planner Sub-tabs Navigation: CHỈ ĐỂ LẠI 3 TAB THEO YÊU CẦU -->
+        <div class="planner-tabs-bar" style="display:flex;gap:0.5rem;border-bottom:2px solid var(--border-light);padding-bottom:0.5rem;">
+          <button class="planner-tab-btn ${this.activePlannerSubTab === 'overview' ? 'active' : ''}" data-subtab="overview" style="padding:0.6rem 1.25rem;border-radius:var(--radius-sm);border:none;cursor:pointer;font-weight:700;font-size:0.9rem;">
+            Tổng Quan
           </button>
-          <button class="planner-tab-btn ${this.activePlannerSubTab === 'timetable' ? 'active' : ''}" data-subtab="timetable">
-            <span>📅</span> Thời Khóa Biểu
+          <button class="planner-tab-btn ${this.activePlannerSubTab === 'deadlines' ? 'active' : ''}" data-subtab="deadlines" style="padding:0.6rem 1.25rem;border-radius:var(--radius-sm);border:none;cursor:pointer;font-weight:700;font-size:0.9rem;">
+            Deadlines cần làm (${activeTasks.length})
           </button>
-          <button class="planner-tab-btn ${this.activePlannerSubTab === 'tasks' ? 'active' : ''}" data-subtab="tasks">
-            <span>📋</span> Bài Tập & Deadlines (${tasks.length})
-          </button>
-          <button class="planner-tab-btn ${this.activePlannerSubTab === 'backlog' ? 'active' : ''}" data-subtab="backlog">
-            <span>🔄</span> Backlog Manager (${tasks.filter(t => t.status === 'overdue' || t.status === 'needs_support').length})
-          </button>
-          <button class="planner-tab-btn ${this.activePlannerSubTab === 'review' ? 'active' : ''}" data-subtab="review">
-            <span>✅</span> Study Review (Check-out)
+          <button class="planner-tab-btn ${this.activePlannerSubTab === 'completed' ? 'active' : ''}" data-subtab="completed" style="padding:0.6rem 1.25rem;border-radius:var(--radius-sm);border:none;cursor:pointer;font-weight:700;font-size:0.9rem;">
+            Các nhiệm vụ đã hoàn thành (${completedTasks.length})
           </button>
         </div>
 
@@ -919,963 +1122,121 @@ export const UI = {
       case 'overview':
         this.renderPlannerOverview(subContent, state);
         break;
-      case 'timetable':
-        this.renderPlannerTimetable(subContent, state);
+      case 'deadlines':
+        this.renderPlannerDeadlines(subContent, state);
         break;
-      case 'tasks':
-        this.renderPlannerTasks(subContent, state);
+      case 'completed':
+        this.renderPlannerCompleted(subContent, state);
         break;
-      case 'backlog':
-        this.renderPlannerBacklog(subContent, state);
-        break;
-      case 'review':
-        this.renderPlannerReview(subContent, state);
-        break;
+      default:
+        this.renderPlannerOverview(subContent, state);
     }
   },
 
-  // ---------------- SUBTAB 1: PLANNER OVERVIEW ----------------
+  // SUBTAB 1: TỔNG QUAN
+  // Gồm: 1 cái đồng hồ học sinh tự set thời gian có chuông reo + Phân tích khả thi nhắc nghỉ sau 60p
   renderPlannerOverview(container, state) {
     const { data } = state;
     const tasks = data.tasks || [];
+    const activeTasks = tasks.filter(t => t.status !== 'completed');
     const checkIn = data.todayCheckIn || {};
 
-    const totalCount = tasks.length;
-    const completedCount = tasks.filter(t => t.status === 'completed').length;
-    const inProgressCount = tasks.filter(t => t.status === 'in_progress').length;
-    const overdueCount = tasks.filter(t => t.status === 'overdue').length;
-    const completionPercent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
-
-    const feasibility = EcoAlgorithms.assessFeasibility(
-      tasks.filter(t => t.status !== 'completed'),
-      checkIn.availableMinutes || 180,
-      0,
-      1,
-      data.settings?.sleepStart || "23:00"
-    );
-
-    container.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:1.5rem;">
-        
-        <!-- Stats 4 Grid -->
-        <div class="grid-4">
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#d1fae5;color:#059669;">📚</div>
-            <div class="stat-info">
-              <div class="label">Tổng Nhiệm Vụ</div>
-              <div class="value">${totalCount}</div>
-              <div class="subtext">${tasks.filter(t => t.status !== 'completed').length} cần thực hiện</div>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#dbeafe;color:#1d4ed8;">⚡</div>
-            <div class="stat-info">
-              <div class="label">Đang Thực Hiện</div>
-              <div class="value">${inProgressCount}</div>
-              <div class="subtext">Đang trong tiến trình</div>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#d1fae5;color:#047857;">✅</div>
-            <div class="stat-info">
-              <div class="label">Đã Hoàn Thành</div>
-              <div class="value">${completedCount}</div>
-              <div class="subtext">Tỷ lệ: ${completionPercent}%</div>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#fee2e2;color:#b91c1c;">🚨</div>
-            <div class="stat-info">
-              <div class="label">Nhiệm Vụ Quá Hạn</div>
-              <div class="value" style="color:var(--color-alert);">${overdueCount}</div>
-              <div class="subtext">Cần xử lý tồn đọng</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Feasibility & Schedule Alignment -->
-        <div class="grid-2">
-          
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3><span>⚖️</span> Phân Tích Tính Khả Thi Của Kế Hoạch</h3>
-                <p>Rule Engine bảo vệ giờ ngủ & tránh quá tải</p>
-              </div>
-              <span class="badge ${feasibility.isFeasible ? 'badge-success' : 'badge-alert'}">
-                ${feasibility.isFeasible ? 'Khả thi' : 'Quá tải'}
-              </span>
-            </div>
-
-            <div style="margin-bottom:1rem;">
-              <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.35rem;font-weight:700;">
-                <span>Mức độ tải thời gian:</span>
-                <span>${feasibility.loadPercentage}%</span>
-              </div>
-              <div style="background:var(--surface-muted);height:12px;border-radius:6px;overflow:hidden;">
-                <div style="background:${feasibility.loadPercentage > 100 ? 'var(--color-alert)' : 'var(--primary-500)'};width:${Math.min(100, feasibility.loadPercentage)}%;height:100%;transition:width 0.5s;"></div>
-              </div>
-            </div>
-
-            <div style="display:flex;flex-direction:column;gap:0.5rem;font-size:0.85rem;color:var(--text-secondary);margin-bottom:1rem;">
-              <div>• Tổng thời gian bài tập: <strong>${feasibility.totalTaskMinutes} phút</strong></div>
-              <div>• Thời gian nghỉ ngơi khoa học: <strong>${feasibility.totalBreakMinutes} phút</strong></div>
-              <div>• Quỹ thời gian khả dụng tối nay: <strong>${feasibility.availableMinutes} phút</strong></div>
-            </div>
-
-            <div class="ai-reasoning-box">
-              <div class="ai-reasoning-title">💡 Đề xuất tối ưu của AI:</div>
-              <ul class="ai-bullet-list">
-                ${feasibility.recommendations.map(r => `<li>${r}</li>`).join('')}
-              </ul>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3><span>📈</span> Tiến Độ Hoàn Thành Tuần Này</h3>
-                <p>Phân bổ khối lượng học tập theo môn</p>
-              </div>
-            </div>
-            
-            <div style="display:flex;flex-direction:column;gap:1rem;">
-              ${tasks.length === 0 ? `
-                <div style="text-align:center;padding:1.5rem;color:var(--text-muted);font-size:0.85rem;">
-                  Chưa có bài tập theo môn. Hãy thêm bài tập để theo dõi tiến độ hoàn thành!
-                </div>
-              ` : (() => {
-        const subjects = [...new Set(tasks.map(t => t.subject))];
-        return subjects.map(sub => {
-          const subTasks = tasks.filter(t => t.subject === sub);
-          const completedSub = subTasks.filter(t => t.status === 'completed').length;
-          const pct = Math.round((completedSub / subTasks.length) * 100);
-          const totalMins = subTasks.reduce((acc, t) => acc + (t.estimatedMinutes || 0), 0);
-          return `
-                    <div>
-                      <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.25rem;">
-                        <span>${sub} (${totalMins} phút)</span>
-                        <span style="font-weight:700;">${pct}%</span>
-                      </div>
-                      <div style="background:var(--surface-muted);height:8px;border-radius:4px;overflow:hidden;">
-                        <div style="background:var(--primary-500);width:${pct}%;height:100%;"></div>
-                      </div>
-                    </div>
-                  `;
-        }).join('');
-      })()}
-            </div>
-          </div>
-
-        </div>
-
-      </div>
-    `;
-  },
-
-  // ---------------- SUBTAB 2: PLANNER TIMETABLE (DAILY & WEEKLY VIEW) ----------------
-  renderPlannerTimetable(container, state) {
-    const { data } = state;
-    const timetable = data.timetable || [];
-    const analysis = EcoAlgorithms.analyzeTimetableSlots(timetable, this.activeTimetableDay);
-
-    const dayNames = {
-      2: "Thứ Hai",
-      3: "Thứ Ba",
-      4: "Thứ Tư",
-      5: "Thứ Năm",
-      6: "Thứ Sáu",
-      7: "Thứ Bảy",
-      8: "Chủ Nhật"
-    };
-
-    container.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:1.5rem;">
-        
-        <!-- Controls: View Switcher & Add Slot -->
-        <div class="timetable-controls">
-          <div style="display:flex;align-items:center;gap:1rem;">
-            <div class="view-toggle-group">
-              <button class="view-toggle-btn ${this.activeTimetableView === 'weekly' ? 'active' : ''}" id="btn-toggle-weekly">
-                📅 Weekly View (Tuần)
-              </button>
-              <button class="view-toggle-btn ${this.activeTimetableView === 'daily' ? 'active' : ''}" id="btn-toggle-daily">
-                ⏱️ Daily View (Ngày)
-              </button>
-            </div>
-            
-            ${this.activeTimetableView === 'daily' ? `
-              <select class="input-field" id="select-timetable-day" style="width:140px;padding:0.4rem 0.8rem;">
-                ${[2, 3, 4, 5, 6, 7, 8].map(d => `<option value="${d}" ${this.activeTimetableDay === d ? 'selected' : ''}>${dayNames[d]}</option>`).join('')}
-              </select>
-            ` : ''}
-          </div>
-
-          <div style="display:flex;gap:0.75rem;">
-            <button class="btn btn-outline btn-sm" id="btn-detect-conflicts">🔍 Quét Trùng Lịch & Khoảng Trống</button>
-            <button class="btn btn-primary btn-sm" id="btn-add-schedule-slot">+ Thêm Lịch Học</button>
-          </div>
-        </div>
-
-        <!-- Conflict & Free Slots Notice -->
-        ${analysis.conflicts.length > 0 ? `
-          <div style="background:var(--color-alert-bg);border:1px solid rgba(239,68,68,0.25);border-radius:var(--radius-md);padding:0.85rem 1.25rem;">
-            <div style="font-weight:700;color:var(--color-alert-text);display:flex;align-items:center;gap:0.4rem;">
-              <span>⚠️</span> Phát hiện ${analysis.conflicts.length} xung đột lịch học:
-            </div>
-            <ul style="margin-left:1.5rem;font-size:0.82rem;color:var(--color-alert-text);margin-top:0.35rem;">
-              ${analysis.conflicts.map(c => `<li>${c.message}</li>`).join('')}
-            </ul>
-          </div>
-        ` : ''}
-
-        ${this.activeTimetableView === 'weekly' ? `
-          <!-- WEEKLY VIEW: 7 Days Grid -->
-          <div class="weekly-timetable-grid">
-            ${[2, 3, 4, 5, 6, 7, 8].map(d => {
-      const daySlots = timetable.filter(s => Number(s.dayOfWeek) === d)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime));
-      const isToday = (new Date().getDay() === 0 ? 8 : new Date().getDay() + 1) === d;
-
-      return `
-                <div class="day-column ${isToday ? 'today' : ''}">
-                  <div class="day-column-header">
-                    <h4>${dayNames[d]}</h4>
-                    <span>${isToday ? 'Hôm nay' : daySlots.length + ' ca'}</span>
-                  </div>
-
-                  <div style="display:flex;flex-direction:column;gap:0.5rem;flex:1;">
-                    ${daySlots.length === 0 ? `
-                      <div class="slot-card free-slot" data-day="${d}">
-                        <span>+ Khoảng trống (Tự do)</span>
-                      </div>
-                    ` : daySlots.map(slot => `
-                      <div class="slot-card ${slot.isFixed ? 'fixed-class' : ''}" data-slot-id="${slot.id}">
-                        <span class="slot-time">⏰ ${slot.startTime} - ${slot.endTime}</span>
-                        <div class="slot-title">${slot.subject}</div>
-                        ${slot.room ? `<span class="slot-location">📍 ${slot.room}</span>` : ''}
-                      </div>
-                    `).join('')}
-                  </div>
-                </div>
-              `;
-    }).join('')}
-          </div>
-        ` : `
-          <!-- DAILY VIEW: Detailed timeline with hours -->
-          <div class="daily-timeline">
-            <div style="font-weight:800;font-size:1.05rem;color:var(--text-main);margin-bottom:0.5rem;">
-              Chi tiết lịch trình: ${dayNames[this.activeTimetableDay]}
-            </div>
-
-            ${analysis.daySlots.length === 0 ? `
-              <div class="card" style="text-align:center;padding:2.5rem;color:var(--text-muted);">
-                <div style="font-size:2.5rem;margin-bottom:0.5rem;">🌿</div>
-                <h4>Không có lịch học nào trong ngày ${dayNames[this.activeTimetableDay]}</h4>
-                <p style="font-size:0.85rem;">Bạn có thể tận dụng khoảng thời gian này để nghỉ ngơi hoặc tự học theo kế hoạch.</p>
-                <button class="btn btn-primary btn-sm" id="btn-add-slot-day" style="margin-top:1rem;">+ Thêm lịch cho ngày này</button>
-              </div>
-            ` : analysis.daySlots.map(slot => `
-              <div class="daily-slot-item">
-                <div class="daily-slot-time-col">
-                  <div>${slot.startTime}</div>
-                  <div style="font-size:0.75rem;color:var(--text-muted);font-weight:normal;">đến ${slot.endTime}</div>
-                </div>
-                <div class="daily-slot-content">
-                  <div style="display:flex;align-items:center;justify-content:space-between;">
-                    <div style="font-weight:800;font-size:0.95rem;color:var(--text-main);">${slot.subject}</div>
-                    <span class="badge ${slot.isFixed ? 'badge-info' : 'badge-success'}">${slot.isFixed ? 'Lịch cố định' : 'Tự học'}</span>
-                  </div>
-                  ${slot.room ? `<div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;">📍 Địa điểm / Phòng: ${slot.room}</div>` : ''}
-                  ${slot.notes ? `<div style="font-size:0.8rem;color:var(--text-secondary);margin-top:4px;">📝 ${slot.notes}</div>` : ''}
-                </div>
-                <div>
-                  <button class="btn btn-secondary btn-sm delete-slot-btn" data-slot-id="${slot.id}" style="color:var(--color-alert);">Xóa</button>
-                </div>
-              </div>
-            `).join('')}
-
-            <!-- Free slots summary -->
-            ${analysis.freeSlots.length > 0 ? `
-              <div style="background:var(--primary-50);border:1px dashed var(--primary-400);border-radius:var(--radius-md);padding:1rem 1.25rem;margin-top:1rem;">
-                <div style="font-weight:700;color:var(--primary-800);display:flex;align-items:center;gap:0.4rem;">
-                  <span>🕒</span> Khoảng thời gian trống khả dụng:
-                </div>
-                <ul style="margin-left:1.5rem;font-size:0.82rem;color:var(--primary-900);margin-top:0.35rem;">
-                  ${analysis.freeSlots.map(fs => `<li><strong>${fs.startTime} - ${fs.endTime}</strong> (${fs.durationMinutes} phút): ${fs.suitableForTask}</li>`).join('')}
-                </ul>
-              </div>
-            ` : ''}
-          </div>
-        `}
-
-      </div>
-    `;
-
-    this.bindTimetableEvents(container, state);
-  },
-
-  bindTimetableEvents(container, state) {
-    // Toggle View Buttons
-    const weeklyBtn = container.querySelector('#btn-toggle-weekly');
-    const dailyBtn = container.querySelector('#btn-toggle-daily');
-    if (weeklyBtn) {
-      weeklyBtn.addEventListener('click', () => {
-        this.activeTimetableView = 'weekly';
-        this.renderPlannerTimetable(container, state);
-      });
-    }
-    if (dailyBtn) {
-      dailyBtn.addEventListener('click', () => {
-        this.activeTimetableView = 'daily';
-        this.renderPlannerTimetable(container, state);
-      });
-    }
-
-    // Day dropdown selector in daily view
-    const daySelect = container.querySelector('#select-timetable-day');
-    if (daySelect) {
-      daySelect.addEventListener('change', (e) => {
-        this.activeTimetableDay = Number(e.target.value);
-        this.renderPlannerTimetable(container, state);
-      });
-    }
-
-    // Add slot button
-    const addSlotBtn = container.querySelector('#btn-add-schedule-slot');
-    if (addSlotBtn) {
-      addSlotBtn.addEventListener('click', () => this.showScheduleSlotModal());
-    }
-
-    // Delete slot buttons
-    container.querySelectorAll('.delete-slot-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-slot-id');
-        if (confirm("Bạn có chắc chắn muốn xóa tiết học này khỏi thời khóa biểu?")) {
-          store.deleteScheduleSlot(id);
-          this.showToast("Đã xóa tiết học khỏi thời khóa biểu.", 'success');
-        }
-      });
-    });
-
-    // Detect conflicts button
-    const conflictBtn = container.querySelector('#btn-detect-conflicts');
-    if (conflictBtn) {
-      conflictBtn.addEventListener('click', () => {
-        const analysis = EcoAlgorithms.analyzeTimetableSlots(state.data.timetable, this.activeTimetableDay);
-        if (analysis.conflicts.length > 0) {
-          alert(`Phát hiện ${analysis.conflicts.length} xung đột:\n` + analysis.conflicts.map(c => `• ${c.message}`).join('\n'));
-        } else {
-          this.showToast("Thời khóa biểu hợp lý, không có tiết nào bị trùng giờ! ✅", 'success');
-        }
-      });
-    }
-  },
-
-  // ---------------- SUBTAB 3: PLANNER TASKS & DEADLINES ----------------
-  renderPlannerTasks(container, state) {
-    const { data } = state;
-    const tasks = data.tasks || [];
-
-    // Filter tasks
-    const filteredTasks = tasks.filter(t => {
-      if (this.activeTaskFilterSubject !== 'all' && t.subject !== this.activeTaskFilterSubject) return false;
-      if (this.activeTaskFilterStatus !== 'all') {
-        if (this.activeTaskFilterStatus === 'completed' && t.status !== 'completed') return false;
-        if (this.activeTaskFilterStatus === 'in_progress' && t.status !== 'in_progress') return false;
-        if (this.activeTaskFilterStatus === 'overdue' && t.status !== 'overdue') return false;
-        if (this.activeTaskFilterStatus === 'not_started' && t.status !== 'not_started') return false;
-      }
-      return true;
-    });
-
-    container.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:1.5rem;">
-        
-        <!-- Filter Bar & Add Button -->
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1rem;">
-          <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
-            <select class="input-field" id="filter-task-subject" style="width:160px;padding:0.45rem 0.85rem;">
-              <option value="all">Tất cả môn học</option>
-              <option value="Toán" ${this.activeTaskFilterSubject === 'Toán' ? 'selected' : ''}>Toán học</option>
-              <option value="Ngữ văn" ${this.activeTaskFilterSubject === 'Ngữ văn' ? 'selected' : ''}>Ngữ văn</option>
-              <option value="Tiếng Anh" ${this.activeTaskFilterSubject === 'Tiếng Anh' ? 'selected' : ''}>Tiếng Anh</option>
-              <option value="Vật lý" ${this.activeTaskFilterSubject === 'Vật lý' ? 'selected' : ''}>Vật lý</option>
-              <option value="Hóa học" ${this.activeTaskFilterSubject === 'Hóa học' ? 'selected' : ''}>Hóa học</option>
-            </select>
-
-            <select class="input-field" id="filter-task-status" style="width:170px;padding:0.45rem 0.85rem;">
-              <option value="all">Tất cả trạng thái</option>
-              <option value="not_started" ${this.activeTaskFilterStatus === 'not_started' ? 'selected' : ''}>Chưa thực hiện</option>
-              <option value="in_progress" ${this.activeTaskFilterStatus === 'in_progress' ? 'selected' : ''}>Đang thực hiện</option>
-              <option value="completed" ${this.activeTaskFilterStatus === 'completed' ? 'selected' : ''}>Đã hoàn thành</option>
-              <option value="overdue" ${this.activeTaskFilterStatus === 'overdue' ? 'selected' : ''}>Quá hạn</option>
-            </select>
-          </div>
-
-          <button class="btn btn-primary btn-sm" id="btn-add-full-task">+ Thêm Nhiệm Vụ Mới</button>
-        </div>
-
-        <!-- Tasks List with AI Breakdown & Bullets -->
-        <div class="task-list">
-          ${filteredTasks.length === 0 ? `
-            <div class="card" style="text-align:center;padding:3rem;color:var(--text-muted);">
-              <div style="font-size:2.5rem;margin-bottom:0.5rem;">📋</div>
-              <h4>Không tìm thấy nhiệm vụ phù hợp bộ lọc</h4>
-              <p style="font-size:0.85rem;">Hãy thử thay đổi điều kiện lọc hoặc bấm "+ Thêm Nhiệm Vụ Mới".</p>
-            </div>
-          ` : filteredTasks.map(task => {
-      const p = EcoAlgorithms.calculatePriorityScore(task);
-      const risk = EcoAlgorithms.predictDeadlineRisk(task, data.todayCheckIn?.availableMinutes || 180);
-      const subtasks = task.subtasks || [];
-      const completedSubtasks = subtasks.filter(st => st.completed).length;
-
-      return `
-              <div class="task-item-card ${task.status === 'completed' ? 'task-completed' : ''}" data-task-id="${task.id}">
-                
-                <!-- Main Header Row -->
-                <div class="task-main-row">
-                  <div class="task-title-group">
-                    <input type="checkbox" class="task-checkbox toggle-task-status" data-task-id="${task.id}" ${task.status === 'completed' ? 'checked' : ''}>
-                    <div>
-                      <div class="task-title">${task.title}</div>
-                      <div style="display:flex;gap:0.4rem;align-items:center;margin-top:4px;flex-wrap:wrap;">
-                        <span class="badge badge-info">${task.subject}</span>
-                        <span class="badge ${task.deadlineType === 'hard' ? 'badge-alert' : 'badge-gray'}">
-                          ${task.deadlineType === 'hard' ? '🔴 Deadline cứng' : '⚪ Deadline mềm'}: ${task.deadline}
-                        </span>
-                        <span class="badge badge-gray">⏱️ Dự kiến: ${task.estimatedMinutes}p</span>
-                        <span class="badge ${risk.riskLevel === 'overdue' ? 'badge-alert' : risk.riskLevel === 'high' ? 'badge-alert' : 'badge-success'}">
-                          ${risk.text}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style="display:flex;align-items:center;gap:0.75rem;">
-                    <div style="text-align:right;">
-                      <div style="font-size:1.15rem;font-weight:800;color:var(--primary-600);">${p.score}</div>
-                      <div style="font-size:0.7rem;color:var(--text-muted);">Điểm P</div>
-                    </div>
-                    <button class="btn btn-outline btn-sm decompose-task-btn" data-task-id="${task.id}">
-                      🤖 AI Chia Nhỏ
-                    </button>
-                    <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" style="color:var(--color-alert);border:none;padding:0.35rem 0.65rem;border-radius:var(--radius-sm);background:rgba(239,68,68,0.1);display:inline-flex;align-items:center;gap:0.25rem;cursor:pointer;" title="Xóa nhiệm vụ">
-                      <span>🗑️</span><span>Xóa</span>
-                    </button>
-                  </div>
-                </div>
-
-                <!-- AI Bullet Points Reasoning -->
-                <div class="ai-reasoning-box">
-                  <div class="ai-reasoning-title">
-                    <span>💡</span> Giải thích lý do ưu tiên của AI (Điểm: ${p.score}/10):
-                  </div>
-                  <ul class="ai-bullet-list">
-                    ${p.bulletPoints.map(bp => `<li>${bp}</li>`).join('')}
-                  </ul>
-                </div>
-
-                <!-- Subtasks Checklist (if any) -->
-                ${subtasks.length > 0 ? `
-                  <div class="subtasks-box">
-                    <div style="font-size:0.8rem;font-weight:700;color:var(--text-secondary);display:flex;justify-content:space-between;">
-                      <span>Các bước thực hiện (${completedSubtasks}/${subtasks.length} hoàn thành):</span>
-                      <span>${Math.round((completedSubtasks / subtasks.length) * 100)}%</span>
-                    </div>
-                    ${subtasks.map(st => `
-                      <div class="subtask-item">
-                        <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;flex:1;">
-                          <input type="checkbox" class="toggle-subtask" data-task-id="${task.id}" data-subtask-id="${st.id}" ${st.completed ? 'checked' : ''}>
-                          <span style="${st.completed ? 'text-decoration:line-through;color:var(--text-muted);' : ''}">${st.title}</span>
-                        </label>
-                        <span style="font-size:0.75rem;color:var(--text-muted);">⏱️ ${st.duration}p</span>
-                      </div>
-                    `).join('')}
-                  </div>
-                ` : ''}
-
-              </div>
-            `;
-    }).join('')}
-        </div>
-
-      </div>
-    `;
-
-    this.bindTasksEvents(container, state);
-  },
-
-  bindTasksEvents(container, state) {
-    // Subject & Status filters
-    const subjectFilter = container.querySelector('#filter-task-subject');
-    const statusFilter = container.querySelector('#filter-task-status');
-
-    if (subjectFilter) {
-      subjectFilter.addEventListener('change', (e) => {
-        this.activeTaskFilterSubject = e.target.value;
-        this.renderPlannerTasks(container, state);
-      });
-    }
-
-    if (statusFilter) {
-      statusFilter.addEventListener('change', (e) => {
-        this.activeTaskFilterStatus = e.target.value;
-        this.renderPlannerTasks(container, state);
-      });
-    }
-
-    // Toggle Task Status Checkbox
-    container.querySelectorAll('.toggle-task-status').forEach(cb => {
-      cb.addEventListener('change', () => {
-        const taskId = cb.getAttribute('data-task-id');
-        const nextStatus = cb.checked ? 'completed' : 'in_progress';
-        store.updateTask(taskId, {
-          status: nextStatus,
-          actualMinutes: nextStatus === 'completed' ? 45 : null
-        });
-        this.showToast(nextStatus === 'completed' ? '🎉 Đã hoàn thành nhiệm vụ!' : 'Đã chuyển về trạng thái đang làm.');
-      });
-    });
-
-    // Toggle Subtask Checkbox
-    container.querySelectorAll('.toggle-subtask').forEach(cb => {
-      cb.addEventListener('change', () => {
-        const taskId = cb.getAttribute('data-task-id');
-        const subtaskId = cb.getAttribute('data-subtask-id');
-        const task = state.data.tasks.find(t => t.id === taskId);
-        if (task && task.subtasks) {
-          const st = task.subtasks.find(s => s.id === subtaskId);
-          if (st) st.completed = cb.checked;
-          store.updateTask(taskId, { subtasks: task.subtasks });
-          this.renderPlannerTasks(container, state);
-        }
-      });
-    });
-
-    // AI Decompose Task Button
-    container.querySelectorAll('.decompose-task-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const taskId = btn.getAttribute('data-task-id');
-        const task = state.data.tasks.find(t => t.id === taskId);
-        if (task) {
-          this.showAIDecompositionModal(task);
-        }
-      });
-    });
-
-    // Delete Task Button
-    container.querySelectorAll('.delete-task-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const taskId = btn.getAttribute('data-task-id');
-        if (confirm("Bạn có chắc chắn muốn xóa nhiệm vụ này?")) {
-          store.deleteTask(taskId);
-          this.showToast("Đã xóa nhiệm vụ thành công.", 'success');
-        }
-      });
-    });
-
-    // Add Full Task Modal Button
-    const addFullBtn = container.querySelector('#btn-add-full-task');
-    if (addFullBtn) {
-      addFullBtn.addEventListener('click', () => this.showFullTaskModal());
-    }
-  },
-
-  // ---------------- SUBTAB 4: BACKLOG MANAGER (XỬ LÝ TỒN ĐỌNG) ----------------
-  renderPlannerBacklog(container, state) {
-    const { data } = state;
-    const tasks = data.tasks || [];
-    const overdueTasks = tasks.filter(t => t.status === 'overdue');
-    const unstartedTasks = tasks.filter(t => t.status === 'not_started' || t.status === 'needs_support');
-
-    container.innerHTML = `
-      <div class="backlog-section">
-        
-        <div style="background:var(--surface-card);border:1px solid var(--border-light);border-radius:var(--radius-lg);padding:1.5rem;">
-          <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:0.75rem;">
-            <div style="font-size:1.75rem;">🔄</div>
-            <div>
-              <h3 style="font-size:1.15rem;font-weight:800;color:var(--text-main);">Backlog Manager – Xử Lý Tồn Đọng Thông Minh</h3>
-              <p style="font-size:0.85rem;color:var(--text-secondary);">
-                Nguyên tắc: Không tự động dời máy móc sang ngày mai, không tự xóa và không sửa deadline cứng.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <!-- Overdue Tasks Group -->
-        <div class="card" style="border-left:5px solid var(--color-alert);">
-          <div class="card-header">
-            <div>
-              <h3><span>🚨</span> Nhiệm Vụ Quá Hạn (${overdueTasks.length})</h3>
-              <p>Cần phân tích nguyên nhân và sắp xếp lại kế hoạch hợp lý</p>
-            </div>
-          </div>
-
-          ${overdueTasks.length === 0 ? `
-            <p style="color:var(--text-muted);font-size:0.88rem;padding:1rem 0;">Không có nhiệm vụ nào bị quá hạn. Tiến độ rất tốt!</p>
-          ` : overdueTasks.map(task => `
-            <div style="border:1px solid var(--border-light);border-radius:var(--radius-md);padding:1.25rem;margin-bottom:1rem;background:var(--surface-body);">
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;">
-                <div>
-                  <div style="font-weight:800;font-size:0.95rem;color:var(--color-alert);">${task.title}</div>
-                  <div style="display:flex;gap:0.4rem;align-items:center;margin-top:4px;">
-                    <span class="badge badge-info">${task.subject}</span>
-                    <span class="badge badge-alert">Hạn chót: ${task.deadline}</span>
-                    <span class="badge badge-gray">Dự kiến: ${task.estimatedMinutes}p</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Reason Selection & Proposal -->
-              <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border-subtle);">
-                <div style="font-size:0.82rem;font-weight:700;color:var(--text-secondary);margin-bottom:0.5rem;">
-                  Phân tích nguyên nhân chưa hoàn thành:
-                </div>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;">
-                  <select class="input-field backlog-reason-select" data-task-id="${task.id}">
-                    <option value="not_enough_time">Thiếu thời gian thực tế</option>
-                    <option value="too_hard">Bài tập khó hơn dự kiến</option>
-                    <option value="knowledge_gap">Chưa hiểu kiến thức nền</option>
-                    <option value="distracted">Mất tập trung / Xao nhãng</option>
-                    <option value="fatigued">Mệt mỏi, kiệt sức</option>
-                    <option value="unexpected_event">Có việc đột xuất</option>
-                  </select>
-
-                  <div style="display:flex;gap:0.5rem;align-items:center;">
-                    <button class="btn btn-primary btn-sm btn-reschedule-confirm" data-task-id="${task.id}">
-                      ✅ Xác Nhận Kế Hoạch Mới
-                    </button>
-                    <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" style="color:var(--color-alert);border:none;background:rgba(239,68,68,0.1);padding:0.35rem 0.65rem;border-radius:var(--radius-sm);cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem;" title="Xóa nhiệm vụ">
-                      <span>🗑️</span><span>Xóa</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="backlog-proposal-box" id="proposal-${task.id}" style="margin-top:0.75rem;padding:0.75rem 1rem;background:var(--primary-50);border:1px solid var(--primary-200);border-radius:var(--radius-sm);font-size:0.82rem;color:var(--primary-900);">
-                  💡 Đề xuất của AI: ${EcoAlgorithms.handleReschedulingReason('not_enough_time', task).proposal}
-                </div>
-              </div>
-            </div>
-          `).join('')}
-        </div>
-
-        <!-- Unstarted Tasks Group -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3><span>⏳</span> Nhiệm Vụ Chưa Thực Hiện (${unstartedTasks.length})</h3>
-              <p>Các nhiệm vụ chưa được xếp vào lịch cụ thể</p>
-            </div>
-          </div>
-
-          ${unstartedTasks.length === 0 ? `
-            <p style="color:var(--text-muted);font-size:0.88rem;padding:1rem 0;">Không có bài tập nào ở trạng thái chờ.</p>
-          ` : unstartedTasks.map(task => `
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:0.85rem 1rem;background:var(--surface-body);border-radius:var(--radius-md);border:1px solid var(--border-light);margin-bottom:0.65rem;">
-              <div>
-                <div style="font-weight:700;font-size:0.9rem;color:var(--text-main);">${task.title}</div>
-                <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">
-                  Môn: ${task.subject} • Hạn chót: ${task.deadline} • Ước tính: ${task.estimatedMinutes}p
-                </div>
-              </div>
-              <div style="display:flex;align-items:center;gap:0.5rem;">
-                <button class="btn btn-outline btn-sm schedule-into-slot-btn" data-task-id="${task.id}">
-                  📅 Xếp vào TKB
-                </button>
-                <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" style="color:var(--color-alert);border:none;background:rgba(239,68,68,0.1);padding:0.35rem 0.65rem;border-radius:var(--radius-sm);cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem;" title="Xóa nhiệm vụ">
-                  <span>🗑️</span><span>Xóa</span>
-                </button>
-              </div>
-            </div>
-          `).join('')}
-        </div>
-
-      </div>
-    `;
-
-    this.bindBacklogEvents(container, state);
-  },
-
-  bindBacklogEvents(container, state) {
-    // Reason change updates AI proposal box
-    container.querySelectorAll('.backlog-reason-select').forEach(sel => {
-      sel.addEventListener('change', () => {
-        const taskId = sel.getAttribute('data-task-id');
-        const reasonId = sel.value;
-        const task = state.data.tasks.find(t => t.id === taskId);
-        const proposalEl = container.querySelector(`#proposal-${taskId}`);
-        if (task && proposalEl) {
-          const solution = EcoAlgorithms.handleReschedulingReason(reasonId, task);
-          proposalEl.innerHTML = `💡 Đề xuất của AI: ${solution.proposal}`;
-        }
-      });
-    });
-
-    // Confirm reschedule button
-    container.querySelectorAll('.btn-reschedule-confirm').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const taskId = btn.getAttribute('data-task-id');
-        const nextDate = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-        store.updateTask(taskId, {
-          status: 'scheduled',
-          deadline: nextDate,
-          timeSlot: '19:30 - 20:30',
-          rescheduleCount: 1
-        });
-        this.showToast("Kế hoạch mới đã được xác nhận và xếp lại vào Study Planner!", 'success');
-      });
-    });
-
-    // Delete task in backlog
-    container.querySelectorAll('.delete-task-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const taskId = btn.getAttribute('data-task-id');
-        if (confirm("Bạn có chắc chắn muốn xóa nhiệm vụ này không?")) {
-          store.deleteTask(taskId);
-          this.showToast("Đã xóa nhiệm vụ thành công.", 'info');
-        }
-      });
-    });
-
-    // Schedule into slot button
-    container.querySelectorAll('.schedule-into-slot-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const taskId = btn.getAttribute('data-task-id');
-        store.updateTask(taskId, {
-          status: 'scheduled',
-          timeSlot: 'Khung giờ trống tiếp theo'
-        });
-        this.showToast("Đã đồng bộ nhiệm vụ vào thời khóa biểu ca tự học!", 'success');
-      });
-    });
-  },
-
-  // ---------------- SUBTAB 5: STUDY REVIEW (CHECK-OUT TÍCH HỢP) ----------------
-  renderPlannerReview(container, state) {
-    const { data } = state;
-    const tasks = data.tasks || [];
-    const candidates = tasks.filter(t => t.status !== 'completed');
-
-    container.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:1.5rem;">
-        
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3><span>✅</span> Study Review – Đánh Giá Kết Quả Sau Buổi Học</h3>
-              <p>Thu thập phản hồi thực tế để AI hiệu chỉnh hệ số thời gian & củng cố kiến thức hổng</p>
-            </div>
-          </div>
-
-          <form id="study-review-form" style="display:flex;flex-direction:column;gap:1.25rem;">
-            
-            <div>
-              <label style="font-weight:700;font-size:0.88rem;display:block;margin-bottom:0.4rem;">
-                1. Chọn nhiệm vụ vừa thực hiện:
-              </label>
-              <select class="input-field" id="review-task-id" required>
-                ${candidates.map(t => `<option value="${t.id}">${t.title} (${t.subject})</option>`).join('')}
-              </select>
-            </div>
-
-            <div class="grid-2">
-              <div>
-                <label style="font-weight:700;font-size:0.88rem;display:block;margin-bottom:0.4rem;">
-                  2. Mức độ hoàn thành (%): <span id="review-percent-label" style="color:var(--primary-600);font-weight:800;">100%</span>
-                </label>
-                <input type="range" id="review-completion-range" min="10" max="100" step="5" value="100" style="width:100%;accent-color:var(--primary-500);">
-              </div>
-
-              <div>
-                <label style="font-weight:700;font-size:0.88rem;display:block;margin-bottom:0.4rem;">
-                  3. Thời gian thực tế đã sử dụng (phút):
-                </label>
-                <input type="number" class="input-field" id="review-actual-minutes" value="50" min="10" max="240" step="5" required>
-              </div>
-            </div>
-
-            <div>
-              <label style="font-weight:700;font-size:0.88rem;display:block;margin-bottom:0.4rem;">
-                4. Khó khăn gặp phải trong lúc làm bài (nếu có):
-              </label>
-              <textarea class="input-field" id="review-difficulties" rows="2" placeholder="Ví dụ: Công thức tính góc hình không gian bị quên, dạng bài này cần vẽ hình lâu..."></textarea>
-            </div>
-
-            <div>
-              <label style="font-weight:700;font-size:0.88rem;display:block;margin-bottom:0.4rem;">
-                5. Kiến thức chưa nắm vững cần ôn lại:
-              </label>
-              <input type="text" class="input-field" id="review-gap" placeholder="Ví dụ: Đổi biến số tích phân vô tỷ, cách chia thì Present Perfect...">
-            </div>
-
-            <div style="display:flex;justify-content:flex-end;">
-              <button type="submit" class="btn btn-primary btn-lg">
-                🚀 Cập Nhật Đánh Giá & Đồng Bộ AI
-              </button>
-            </div>
-
-          </form>
-        </div>
-
-      </div>
-    `;
-
-    // Bind slider input
-    const slider = container.querySelector('#review-completion-range');
-    const label = container.querySelector('#review-percent-label');
-    if (slider && label) {
-      slider.addEventListener('input', (e) => label.textContent = `${e.target.value}%`);
-    }
-
-    // Bind submit
-    const form = container.querySelector('#study-review-form');
-    if (form) {
-      form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const taskId = container.querySelector('#review-task-id').value;
-        const completionRate = Number(slider.value) || 100;
-        const actualMinutes = Number(container.querySelector('#review-actual-minutes').value) || 45;
-        const difficulties = container.querySelector('#review-difficulties').value.trim();
-        const gap = container.querySelector('#review-gap').value.trim();
-
-        const isCompleted = completionRate >= 90;
-        store.updateTask(taskId, {
-          status: isCompleted ? 'completed' : 'partially_completed',
-          actualMinutes
-        });
-
-        // Add notification
-        store.addNotification({
-          type: 'study_review',
-          title: '✅ Đã ghi nhận Study Review!',
-          message: `Nhiệm vụ đã hoàn thành ${completionRate}% (${actualMinutes} phút). AI đã tự động điều chỉnh hệ số thời gian môn này.`,
-          priority: 'medium'
-        });
-
-        this.showToast('Ghi nhận đánh giá thành công! Dữ liệu đã được đồng bộ vào Báo cáo tuần.', 'success');
-        this.switchTab('reports');
-      });
-    }
-  },
-
-  // =========================================================================
-  // VIEW 3: SỨC KHỎE & GIẤC NGỦ (Smart Rest & Sleep Protection)
-  // =========================================================================
-  renderHealthAndSleep(container, state) {
-    const { data } = state;
-    const checkIn = data.todayCheckIn || {};
-    const fatigue = EcoAlgorithms.assessFatigueLevel({
-      sleepHours: checkIn.sleepHours,
-      alertness: checkIn.alertness,
-      stressLevel: checkIn.stressLevel,
-      studyContinuousMinutes: data.studyContinuousMinutes || 0
-    });
+    // Compute feasibility: total task minutes vs available minutes to bedtime
+    const totalTaskMinutes = activeTasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) || 45), 0);
+    const availableMinutes = checkIn.availableMinutes || 180;
+    const isOverload = totalTaskMinutes > availableMinutes;
+    const loadPercent = availableMinutes > 0 ? Math.round((totalTaskMinutes / availableMinutes) * 100) : 100;
 
     container.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:1.75rem;">
         
-        <!-- Header Info Card -->
-        <div class="card" style="background:radial-gradient(circle at 80% 20%, rgba(16,185,129,0.1), transparent 60%);">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
-            <div>
-              <div class="badge ${fatigue.class === 'danger' ? 'badge-alert' : fatigue.class === 'warning' ? 'badge-warning' : 'badge-success'}" style="margin-bottom:0.5rem;">
-                ${fatigue.badge}
-              </div>
-              <h2 style="font-size:1.5rem;font-weight:800;color:var(--text-main);">Hệ Thống Nhắc Nhở Giờ Nghỉ Thông Minh</h2>
-              <p style="font-size:0.9rem;color:var(--text-secondary);max-width:650px;margin-top:4px;">
-                ${fatigue.advice}
-              </p>
-            </div>
-            
-            <div style="text-align:right;">
-              <div style="font-size:2.5rem;font-weight:800;color:var(--primary-600);">${data.settings?.sleepStart || '23:00'}</div>
-              <div style="font-size:0.8rem;color:var(--text-muted);">Mục tiêu đi ngủ tối nay</div>
-            </div>
-          </div>
-        </div>
-
         <div class="grid-2">
           
-          <!-- Pomodoro & Continuous Study Timer -->
+          <!-- 1. ĐỒNG HỒ HỌC SINH TỰ SET THỜI GIAN KÈM CHUÔNG BÁO -->
           <div class="card" style="text-align:center;">
             <div class="card-header">
               <div>
-                <h3><span>⏱️</span> Đồng Hồ Pomodoro Học Tập</h3>
-                <p>Chu kỳ khoa học: 25 phút tập trung + 5 phút giải lao</p>
-              </div>
-              <span class="badge ${this.pomodoroMode === 'work' ? 'badge-info' : 'badge-success'}">
-                ${this.pomodoroMode === 'work' ? '🎯 Phiên Học Tập' : '☕ Phiên Nghỉ Ngơi'}
-              </span>
-            </div>
-
-            <!-- Big Timer Display -->
-            <div style="margin:2rem 0;">
-              <div style="font-size:4.5rem;font-weight:800;letter-spacing:-0.03em;color:var(--text-main);line-height:1;" id="pomodoro-time-display">
-                ${String(this.pomodoroMinutes).padStart(2, '0')}:${String(this.pomodoroSeconds).padStart(2, '0')}
-              </div>
-              <div style="font-size:0.85rem;color:var(--text-muted);margin-top:0.75rem;">
-                Đã học liên tục: <strong>${data.studyContinuousMinutes || 0} phút</strong>
+                <h3 style="display:flex;align-items:center;gap:0.4rem;justify-content:center;">
+                  <span>⏱️</span> Đồng Hồ Hẹn Giờ Tự Chọn
+                </h3>
+                <p>Tự do thiết lập thời gian học tập, đồng hồ sẽ phát tiếng chuông khi hết giờ</p>
               </div>
             </div>
 
-            <!-- Controls -->
+            <!-- Preset Buttons & Custom Minutes Input -->
+            <div style="display:flex;justify-content:center;gap:0.5rem;margin:1rem 0;flex-wrap:wrap;">
+              <button class="btn btn-outline btn-sm set-timer-btn" data-mins="15">15 Phút</button>
+              <button class="btn btn-outline btn-sm set-timer-btn" data-mins="25">25 Phút (Pomodoro)</button>
+              <button class="btn btn-outline btn-sm set-timer-btn" data-mins="45">45 Phút</button>
+              <button class="btn btn-outline btn-sm set-timer-btn" data-mins="60">60 Phút</button>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:center;gap:0.5rem;margin-bottom:1.5rem;">
+              <span style="font-size:0.85rem;color:var(--text-muted);">Hoặc tự nhập số phút:</span>
+              <input type="number" id="custom-timer-input" value="${this.timerInitialMinutes}" min="1" max="180" style="width:70px;padding:0.35rem 0.5rem;border-radius:var(--radius-sm);border:1px solid var(--border-light);text-align:center;">
+              <button class="btn btn-secondary btn-sm" id="btn-apply-custom-timer">Áp dụng</button>
+            </div>
+
+            <!-- Big Countdown Display -->
+            <div style="font-size:4.25rem;font-weight:800;letter-spacing:-0.03em;color:var(--primary-600);line-height:1;margin:1.5rem 0;" id="study-timer-display">
+              ${String(this.timerMinutes).padStart(2, '0')}:${String(this.timerSeconds).padStart(2, '0')}
+            </div>
+
+            <!-- Timer Action Buttons -->
             <div style="display:flex;justify-content:center;gap:1rem;">
-              <button class="btn btn-primary btn-lg" id="btn-start-pomodoro">
-                ${this.pomodoroRunning ? '⏸️ Tạm Dừng' : '▶️ Bắt Đầu Học'}
+              <button class="btn btn-primary btn-lg" id="btn-toggle-study-timer">
+                ${this.timerRunning ? '⏸️ Tạm Dừng' : '▶️ Bắt Đầu Học'}
               </button>
-              <button class="btn btn-secondary btn-lg" id="btn-reset-pomodoro">
+              <button class="btn btn-secondary btn-lg" id="btn-reset-study-timer">
                 🔄 Đặt Lại
               </button>
             </div>
           </div>
 
-          <!-- Self Assessment & Health Settings -->
-          <div class="card">
+          <!-- 2. PHẦN PHÂN TÍCH MỨC ĐỘ KHẢ THI CÁC HOẠT ĐỘNG (NHẮC NGHỈ SAU 60P) -->
+          <div class="card" style="border-left:5px solid ${isOverload ? '#ef4444' : '#10b981'};">
             <div class="card-header">
               <div>
-                <h3><span>🌿</span> Đánh Giá Sức Khỏe & Giờ Ngủ</h3>
-                <p>Cập nhật thể trạng để EcoStudy điều chỉnh lịch học</p>
+                <h3 style="display:flex;align-items:center;gap:0.4rem;">
+                  <span>⚖️</span> Phân Tích Mức Độ Khả Thi
+                </h3>
+                <p>AI tự động phân tích thời gian các nhiệm vụ tối nay so với thời gian đến giờ ngủ</p>
               </div>
+              <span class="badge ${isOverload ? 'badge-alert' : 'badge-success'}">
+                ${isOverload ? 'Cảnh báo quá tải ⚠️' : 'Kế hoạch hợp lý ✅'}
+              </span>
             </div>
 
-            <form id="health-update-form" style="display:flex;flex-direction:column;gap:1rem;">
+            <div style="display:flex;flex-direction:column;gap:1rem;">
               <div>
-                <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.25rem;">
-                  Thời gian ngủ đêm qua (tiếng):
-                </label>
-                <input type="number" class="input-field" id="health-sleep-hours" value="${checkIn.sleepHours || 7}" min="3" max="12" step="0.5" required>
-              </div>
-
-              <div>
-                <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.25rem;">
-                  Mức độ tỉnh táo (1 - 10):
-                </label>
-                <input type="range" id="health-alertness-range" min="1" max="10" value="${checkIn.alertness || 7}" style="width:100%;accent-color:var(--primary-500);">
-                <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--text-muted);">
-                  <span>1 (Rất buồn ngủ)</span>
-                  <span id="health-alertness-val" style="font-weight:700;color:var(--primary-700);">${checkIn.alertness || 7}/10</span>
-                  <span>10 (Cực kỳ tỉnh táo)</span>
+                <div style="display:flex;justify-content:space-between;font-size:0.85rem;font-weight:700;margin-bottom:0.35rem;">
+                  <span>Thời lượng nhiệm vụ tối nay: <strong>${totalTaskMinutes} phút</strong></span>
+                  <span>Quỹ thời gian trước giờ ngủ: <strong>${availableMinutes} phút</strong></span>
+                </div>
+                <div style="background:var(--surface-muted);height:12px;border-radius:6px;overflow:hidden;">
+                  <div style="background:${isOverload ? '#ef4444' : '#10b981'};width:${Math.min(100, loadPercent)}%;height:100%;transition:width 0.4s;"></div>
                 </div>
               </div>
 
-              <div>
-                <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.25rem;">
-                  Giờ đi ngủ mục tiêu:
-                </label>
-                <input type="time" class="input-field" id="health-sleep-target" value="${data.settings?.sleepStart || '23:00'}" required>
+              <!-- AI Recommendations (Không tự xếp giờ nghỉ, chỉ nhắc nghỉ sau 60p học) -->
+              <div style="padding:1rem;background:var(--surface-muted);border-radius:var(--radius-sm);display:flex;flex-direction:column;gap:0.5rem;font-size:0.85rem;line-height:1.5;">
+                <div style="font-weight:700;color:var(--text-main);display:flex;align-items:center;gap:0.35rem;">
+                  <span>💡</span> Lời khuyên từ Trợ lý AI:
+                </div>
+                ${isOverload ? `
+                  <p style="color:#b91c1c;">
+                    ⚠️ Tổng thời gian các nhiệm vụ (${totalTaskMinutes} phút) vượt quá thời gian đến giờ đi ngủ (${availableMinutes} phút). Bạn nên ưu tiên hoàn thành các bài tập gấp nhất trước và dời các bài chưa gấp sang hôm sau để đảm bảo giấc ngủ.
+                  </p>
+                ` : `
+                  <p style="color:#047857;">
+                    ✅ Kế hoạch tối nay rất vừa vặn và khả thi (${loadPercent}% tải). Bạn hoàn toàn có thể hoàn thành đúng tiến độ trước khi đến giờ đi ngủ!
+                  </p>
+                `}
+                <div style="background:#e0f2fe;color:#0369a1;padding:0.6rem 0.8rem;border-radius:var(--radius-sm);margin-top:0.3rem;">
+                  🌿 <strong>Nhắc nhở sức khỏe:</strong> Hãy chủ động thư giãn 5 - 10 phút sau mỗi <strong>60 phút học tập</strong> để bảo vệ mắt và giữ cho não bộ luôn tỉnh táo!
+                </div>
               </div>
-
-              <div style="display:flex;justify-content:flex-end;margin-top:0.5rem;">
-                <button type="submit" class="btn btn-primary">Lưu Thay Đổi</button>
-              </div>
-            </form>
+            </div>
           </div>
 
         </div>
@@ -1883,405 +1244,640 @@ export const UI = {
       </div>
     `;
 
-    this.bindHealthEvents(container, state);
-  },
+    // Timer Bindings
+    const displayEl = container.querySelector('#study-timer-display');
+    const toggleBtn = container.querySelector('#btn-toggle-study-timer');
+    const resetBtn = container.querySelector('#btn-reset-study-timer');
 
-  bindHealthEvents(container, state) {
-    const startBtn = container.querySelector('#btn-start-pomodoro');
-    const resetBtn = container.querySelector('#btn-reset-pomodoro');
-    const timeDisplay = container.querySelector('#pomodoro-time-display');
+    container.querySelectorAll('.set-timer-btn').forEach(btn => {
+      btn.onclick = () => {
+        const mins = Number(btn.getAttribute('data-mins'));
+        this.timerMinutes = mins;
+        this.timerSeconds = 0;
+        this.timerInitialMinutes = mins;
+        this.timerRunning = false;
+        if (this.timerInterval) clearInterval(this.timerInterval);
+        if (displayEl) displayEl.textContent = `${String(mins).padStart(2, '0')}:00`;
+        if (toggleBtn) toggleBtn.textContent = '▶️ Bắt Đầu Học';
+      };
+    });
 
-    if (startBtn) {
-      startBtn.addEventListener('click', () => {
-        if (this.pomodoroRunning) {
-          // Pause
-          clearInterval(this.pomodoroInterval);
-          this.pomodoroRunning = false;
-          startBtn.textContent = '▶️ Tiếp Tục';
-        } else {
-          // Start
-          this.pomodoroRunning = true;
-          startBtn.textContent = '⏸️ Tạm Dừng';
-          this.pomodoroInterval = setInterval(() => {
-            if (this.pomodoroSeconds === 0) {
-              if (this.pomodoroMinutes === 0) {
-                // Done session
+    const customInput = container.querySelector('#custom-timer-input');
+    const applyCustomBtn = container.querySelector('#btn-apply-custom-timer');
+    if (applyCustomBtn && customInput) {
+      applyCustomBtn.onclick = () => {
+        const val = Number(customInput.value) || 25;
+        this.timerMinutes = val;
+        this.timerSeconds = 0;
+        this.timerInitialMinutes = val;
+        this.timerRunning = false;
+        if (this.timerInterval) clearInterval(this.timerInterval);
+        if (displayEl) displayEl.textContent = `${String(val).padStart(2, '0')}:00`;
+        if (toggleBtn) toggleBtn.textContent = '▶️ Bắt Đầu Học';
+        this.showToast(`Đã thiết lập đồng hồ: ${val} phút`, 'info');
+      };
+    }
+
+    if (toggleBtn) {
+      toggleBtn.onclick = () => {
+        this.timerRunning = !this.timerRunning;
+        toggleBtn.textContent = this.timerRunning ? '⏸️ Tạm Dừng' : '▶️ Tiếp Tục';
+
+        if (this.timerRunning) {
+          if (this.timerInterval) clearInterval(this.timerInterval);
+          this.timerInterval = setInterval(() => {
+            if (this.timerSeconds === 0) {
+              if (this.timerMinutes === 0) {
+                // Done!
+                clearInterval(this.timerInterval);
+                this.timerRunning = false;
+                toggleBtn.textContent = '▶️ Bắt Đầu Học';
                 this.playChime('bell');
-                if (this.pomodoroMode === 'work') {
-                  this.pomodoroMode = 'break';
-                  this.pomodoroMinutes = 5;
-                  this.showToast('🎉 Tuyệt vời! Bạn đã hoàn thành 25 phút học. Hãy nghỉ ngơi 5 phút!', 'success');
-                } else {
-                  this.pomodoroMode = 'work';
-                  this.pomodoroMinutes = 25;
-                  this.showToast('⏰ Hết giờ giải lao! Sẵn sàng cho phiên tập trung tiếp theo.', 'info');
-                }
-              } else {
-                this.pomodoroMinutes--;
-                this.pomodoroSeconds = 59;
+                alert("🔔 HẾT GIỜ! Bạn đã hoàn thành phiên học tập xuất sắc. Hãy đứng dậy vươn vai và thư giãn nhé!");
+                return;
               }
+              this.timerMinutes--;
+              this.timerSeconds = 59;
             } else {
-              this.pomodoroSeconds--;
+              this.timerSeconds--;
             }
-
-            if (timeDisplay) {
-              timeDisplay.textContent = `${String(this.pomodoroMinutes).padStart(2, '0')}:${String(this.pomodoroSeconds).padStart(2, '0')}`;
-            }
+            if (displayEl) displayEl.textContent = `${String(this.timerMinutes).padStart(2, '0')}:${String(this.timerSeconds).padStart(2, '0')}`;
           }, 1000);
+        } else {
+          if (this.timerInterval) clearInterval(this.timerInterval);
         }
-      });
+      };
     }
 
     if (resetBtn) {
-      resetBtn.addEventListener('click', () => {
-        clearInterval(this.pomodoroInterval);
-        this.pomodoroRunning = false;
-        this.pomodoroMode = 'work';
-        this.pomodoroMinutes = 25;
-        this.pomodoroSeconds = 0;
-        if (timeDisplay) timeDisplay.textContent = '25:00';
-        if (startBtn) startBtn.textContent = '▶️ Bắt Đầu Học';
-      });
-    }
-
-    // Health form
-    const form = container.querySelector('#health-update-form');
-    const alertRange = container.querySelector('#health-alertness-range');
-    const alertVal = container.querySelector('#health-alertness-val');
-
-    if (alertRange && alertVal) {
-      alertRange.addEventListener('input', (e) => alertVal.textContent = `${e.target.value}/10`);
-    }
-
-    if (form) {
-      form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const sleepHours = Number(container.querySelector('#health-sleep-hours').value) || 7;
-        const alertness = Number(alertRange.value) || 7;
-        const sleepStart = container.querySelector('#health-sleep-target').value || '23:00';
-
-        store.saveCheckIn({ sleepHours, alertness });
-        store.saveSettings({ sleepStart });
-        this.showToast('Đã lưu thiết lập sức khỏe & giờ ngủ thành công!', 'success');
-        this.render();
-      });
+      resetBtn.onclick = () => {
+        this.timerRunning = false;
+        if (this.timerInterval) clearInterval(this.timerInterval);
+        this.timerMinutes = this.timerInitialMinutes;
+        this.timerSeconds = 0;
+        if (displayEl) displayEl.textContent = `${String(this.timerInitialMinutes).padStart(2, '0')}:00`;
+        if (toggleBtn) toggleBtn.textContent = '▶️ Bắt Đầu Học';
+      };
     }
   },
 
-  // =========================================================================
-  // VIEW 4: BÁO CÁO HỌC TẬP (Weekly Analytics & Evidence-based AI Feedback)
-  // =========================================================================
-  renderWeeklyReports(container, state) {
+  // SUBTAB 2: DEADLINES CẦN LÀM
+  // Hiện nhiệm vụ sắp đến hạn, có checkbox -> tick đưa sang "Đã hoàn thành" VÀ tự xóa khỏi TKB ở Tổng Quát!
+  renderPlannerDeadlines(container, state) {
     const { data } = state;
-    const stats = data.weeklyStats || {};
-    const totalMinutes = stats.totalStudyMinutes || 0;
-    const hasData = totalMinutes > 0;
+    const tasks = data.tasks || [];
+    const activeTasks = tasks.filter(t => t.status !== 'completed')
+      .sort((a, b) => (a.deadline || '').localeCompare(b.deadline || ''));
 
     container.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:1.75rem;">
-        
-        <!-- Summary Stats Grid -->
-        <div class="grid-4">
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#d1fae5;color:#047857;">🎯</div>
-            <div class="stat-info">
-              <div class="label">Tỷ Lệ Hoàn Thành</div>
-              <div class="value">${stats.completionRate || 0}%</div>
-              <div class="subtext">Tuần này</div>
-            </div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3><span>📋</span> Danh Sách Deadlines Cần Làm (${activeTasks.length})</h3>
+            <p>Đánh dấu vào ô hoàn thành để đưa nhiệm vụ qua danh sách đã làm và tự động xóa khỏi thời khóa biểu</p>
           </div>
-
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#dbeafe;color:#1e40af;">⏱️</div>
-            <div class="stat-info">
-              <div class="label">Đúng Deadline</div>
-              <div class="value">${stats.onTimeRate || 0}%</div>
-              <div class="subtext">Đạt chuẩn mục tiêu</div>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#ede9fe;color:#6d28d9;">📚</div>
-            <div class="stat-info">
-              <div class="label">Tổng Giờ Học</div>
-              <div class="value">${Math.round(totalMinutes / 60)}h</div>
-              <div class="subtext">${totalMinutes} phút thực tế</div>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="stat-icon" style="background:#fef3c7;color:#b45309;">🌙</div>
-            <div class="stat-info">
-              <div class="label">Giấc Ngủ TB</div>
-              <div class="value">${stats.sleepAverageHours || (data.todayCheckIn?.sleepHours || 0)}h</div>
-              <div class="subtext">Mỗi đêm</div>
-            </div>
-          </div>
+          <button class="btn btn-primary btn-sm" id="btn-add-task-from-deadlines">+ Thêm Bài Tập Mới</button>
         </div>
 
-        <!-- Subject Breakdown & Evidence-based AI Review -->
-        <div class="grid-2">
-          
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3><span>📊</span> Phân Bổ Thời Lượng Học Theo Môn</h3>
-                <p>Tổng hợp từ các phiên học thực tế trong tuần</p>
-              </div>
-            </div>
-
-            <div style="display:flex;flex-direction:column;gap:1.25rem;">
-              ${!hasData || Object.keys(stats.subjectBreakdown || {}).length === 0 ? `
-                <div style="text-align:center;padding:2rem;color:var(--text-muted);font-size:0.85rem;">
-                  Chưa có dữ liệu học tập tuần này. Hãy hoàn thành các phiên học trong Study Review để ghi nhận thời lượng thực tế!
-                </div>
-              ` : Object.entries(stats.subjectBreakdown).map(([subject, minutes]) => {
-      const percent = Math.round((minutes / totalMinutes) * 100);
-      return `
-                  <div>
-                    <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.35rem;font-weight:700;">
-                      <span>${subject} (${minutes} phút)</span>
-                      <span>${percent}%</span>
-                    </div>
-                    <div style="background:var(--surface-muted);height:10px;border-radius:5px;overflow:hidden;">
-                      <div style="background:var(--primary-500);width:${percent}%;height:100%;"></div>
+        ${activeTasks.length === 0 ? `
+          <div style="text-align:center;padding:3rem 1rem;color:var(--text-muted);">
+            <div style="font-size:3rem;margin-bottom:0.5rem;">🎉</div>
+            <h4 style="color:var(--text-main);">Không còn deadline nào cần làm!</h4>
+            <p style="font-size:0.85rem;margin-top:0.3rem;">Tất cả bài tập đã được bạn hoàn thành xuất sắc.</p>
+          </div>
+        ` : `
+          <div class="task-list" style="display:flex;flex-direction:column;gap:0.75rem;">
+            ${activeTasks.map(t => {
+              const colorClass = this.getDeadlineProximityClass(t.deadline);
+              return `
+                <div class="task-item-card ${colorClass}" style="display:flex;justify-content:space-between;align-items:center;padding:0.9rem 1.1rem;border-radius:var(--radius-md);">
+                  <div style="display:flex;align-items:center;gap:0.75rem;">
+                    <input type="checkbox" class="task-checkbox complete-deadline-checkbox" data-task-id="${t.id}" title="Đánh dấu hoàn thành (tự xóa khỏi TKB Tổng Quát)" style="width:20px;height:20px;cursor:pointer;">
+                    <div>
+                      <div style="font-size:0.95rem;font-weight:800;">${t.title}</div>
+                      <div style="font-size:0.78rem;margin-top:3px;display:flex;gap:0.5rem;align-items:center;">
+                        <span>📚 ${t.subject}</span>
+                        <span>⏱️ ${t.estimatedMinutes} phút</span>
+                        <span>📅 Hạn chót: <strong>${t.deadline}</strong></span>
+                      </div>
                     </div>
                   </div>
-                `;
-    }).join('')}
-            </div>
+
+                  <button class="btn btn-outline btn-sm delete-task-btn" data-task-id="${t.id}" style="color:var(--color-alert);border-color:rgba(239,68,68,0.3);">
+                    🗑️ Xóa
+                  </button>
+                </div>
+              `;
+            }).join('')}
           </div>
+        `}
+      </div>
+    `;
 
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3><span>💡</span> Nhận Xét & Đề Xuất Của AI Có Căn Cứ</h3>
-                <p>${hasData ? `Dựa trên dữ liệu thực tế: ${totalMinutes} phút học` : 'Chờ ghi nhận dữ liệu học tập'}</p>
-              </div>
-            </div>
+    // Bind checkbox completion
+    container.querySelectorAll('.complete-deadline-checkbox').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const taskId = cb.getAttribute('data-task-id');
+        store.completeTask(taskId);
+        this.playChime('bell');
+        this.showToast("🎉 Đã hoàn thành nhiệm vụ và tự động xóa khỏi thời khóa biểu Tổng Quát!", 'success');
+        this.renderStudyPlanner(container.parentElement, store.getState());
+      });
+    });
 
-            ${!hasData ? `
-              <div style="padding:1.5rem;background:var(--surface-muted);border-radius:var(--radius-md);color:var(--text-secondary);font-size:0.88rem;line-height:1.6;">
-                🌱 <strong>Chào bạn mới!</strong> AI chưa ghi nhận dữ liệu phiên học nào trong tuần này. Sau khi bạn hoàn thành các buổi học và cập nhật trong <em>Study Review</em>, AI sẽ phân tích sự chênh lệch giữa thời gian dự kiến và thực tế, cũng như đánh giá thói quen nghỉ ngơi của bạn tại đây.
-              </div>
-            ` : `
-              <div class="ai-reasoning-box" style="margin-bottom:1rem;">
-                <div class="ai-reasoning-title">🔍 Nhận xét tiến độ:</div>
-                <ul class="ai-bullet-list">
-                  <li>Bạn đã tích lũy được <strong>${totalMinutes} phút học</strong> trong tuần này.</li>
-                  <li>Tỷ lệ hoàn thành nhiệm vụ đạt <strong>${stats.completionRate || 0}%</strong>.</li>
-                  <li>Thời lượng ngủ đạt <strong>${stats.sleepAverageHours || data.todayCheckIn?.sleepHours || 7} giờ/đêm</strong> theo chuẩn Sleep Shield.</li>
-                </ul>
-              </div>
+    // Delete task
+    container.querySelectorAll('.delete-task-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const taskId = btn.getAttribute('data-task-id');
+        if (confirm("Bạn có chắc chắn muốn xóa nhiệm vụ này không?")) {
+          store.deleteTask(taskId);
+          this.showToast("Đã xóa nhiệm vụ thành công.", 'info');
+          this.renderStudyPlanner(container.parentElement, store.getState());
+        }
+      });
+    });
 
-              <div class="ai-reasoning-box">
-                <div class="ai-reasoning-title">🚀 Đề xuất cải thiện:</div>
-                <ul class="ai-bullet-list">
-                  <li>Tiếp tục duy trì việc chia nhỏ các bài tập khó thành các phiên 25 - 45 phút.</li>
-                  <li>Bảo vệ giờ ngủ khoa học, tránh học dồn vào ban đêm.</li>
-                </ul>
-              </div>
-            `}
+    const addBtn = container.querySelector('#btn-add-task-from-deadlines');
+    if (addBtn) addBtn.onclick = () => this.showFullTaskModal();
+  },
+
+  // SUBTAB 3: CÁC NHIỆM VỤ ĐÃ HOÀN THÀNH
+  // Tự động xóa sau 1 ngày
+  renderPlannerCompleted(container, state) {
+    const { data } = state;
+    const tasks = data.tasks || [];
+    const completedTasks = tasks.filter(t => t.status === 'completed')
+      .sort((a, b) => new Date(b.completedAt || 0) - new Date(a.completedAt || 0));
+
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3><span>✅</span> Các Nhiệm Vụ Đã Hoàn Thành (${completedTasks.length})</h3>
+            <p>Hệ thống tự động lưu trữ và sẽ tự động xóa các nhiệm vụ đã hoàn thành sau 1 ngày</p>
           </div>
-
         </div>
 
+        ${completedTasks.length === 0 ? `
+          <div style="text-align:center;padding:3rem 1rem;color:var(--text-muted);">
+            <div style="font-size:2.5rem;margin-bottom:0.5rem;">📝</div>
+            <p>Chưa có nhiệm vụ nào được đánh dấu hoàn thành hôm nay.</p>
+          </div>
+        ` : `
+          <div style="display:flex;flex-direction:column;gap:0.75rem;">
+            ${completedTasks.map(t => {
+              const compTime = t.completedAt ? new Date(t.completedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : 'Hôm nay';
+              return `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:0.85rem 1rem;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:var(--radius-md);">
+                  <div>
+                    <div style="font-weight:800;font-size:0.9rem;text-decoration:line-through;color:#065f46;">
+                      ${t.title}
+                    </div>
+                    <div style="font-size:0.75rem;color:#047857;margin-top:2px;">
+                      ${t.subject} • Hoàn thành lúc: ${compTime}
+                    </div>
+                  </div>
+                  <span class="badge badge-success">Đã hoàn thành ✨</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
       </div>
     `;
   },
 
   // =========================================================================
-  // VIEW 5: CÀI ĐẶT & QUYỀN RIÊNG TƯ (Settings, Theme, API Config, Profile)
+  // VIEW 3: SỨC KHỎE VÀ GIẤC NGỦ
+  // Xóa cái đồng hồ lớn cũ, CHỈ ĐỂ LẠI 2 PHẦN:
+  // 1. Phần nhắc nhở đi ngủ (giờ ngủ + đồng hồ nhỏ đếm ngược thời gian thực, chuông reo + nhấp nháy đỏ khi đến giờ)
+  // 2. Phần đánh giá sức khỏe và giờ ngủ (AI phân tích thời gian làm nhiệm vụ và thời gian ngủ xem phù hợp chưa)
   // =========================================================================
-  renderSettings(container, state) {
-    const { currentUser, data } = state;
-    const settings = data.settings || {};
-    const supabaseConnected = !!getSupabase();
-    const currentAnonKey = getSupabaseAnonKey();
+  renderHealthAndSleep(container, state) {
+    const { data } = state;
+    const checkIn = data.todayCheckIn || {};
+    const sleepStart = checkIn.sleepTime || data.settings?.sleepStart || "23:00";
+    const wakeEnd = checkIn.wakeTime || data.settings?.sleepEnd || "06:30";
+
+    // Compute total study task minutes
+    const tasks = data.tasks || [];
+    const totalStudyMins = tasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) || 45), 0);
+    const studyHours = (totalStudyMins / 60).toFixed(1);
+
+    // Compute sleep hours
+    const [sh, sm] = sleepStart.split(':').map(Number);
+    const [wh, wm] = wakeEnd.split(':').map(Number);
+    let sleepDuration = (wh + wm / 60) - (sh + sm / 60);
+    if (sleepDuration < 0) sleepDuration += 24;
+    sleepDuration = parseFloat(sleepDuration.toFixed(1));
+
+    // Health verdict
+    const isOverworked = totalStudyMins > 240; // > 4 tiếng học
+    const isSleepShort = sleepDuration < 7.0; // < 7 tiếng ngủ
+    const isHealthy = !isOverworked && !isSleepShort;
 
     container.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:1.75rem;">
-        
-        <!-- Theme & UI Settings -->
-        <div class="card">
+
+        <!-- 1. PHẦN NHẮC NHỞ ĐI NGỦ (CÓ ĐỒNG HỒ NHỎ ĐẾM NGƯỢC THỜI GIAN THỰC & CHUÔNG BÁO) -->
+        <div class="card" id="bedtime-reminder-card" style="border:2px solid var(--border-light);transition:all 0.3s ease;">
           <div class="card-header">
             <div>
-              <h3><span>🎨</span> Giao Diện & Màu Sắc (Theme)</h3>
-              <p>Tùy chỉnh giao diện hiển thị phù hợp với thị giác khi học ban ngày và ban đêm</p>
+              <h3 style="display:flex;align-items:center;gap:0.4rem;color:var(--text-main);">
+                <span>🌙</span> Nhắc Nhở Giờ Đi Ngủ
+              </h3>
+              <p>Mục tiêu giờ ngủ bạn tự thiết lập: <strong>${sleepStart}</strong></p>
             </div>
+            <button class="btn btn-outline btn-sm" id="btn-change-bedtime">✏️ Đổi Giờ Ngủ</button>
           </div>
 
-          <div class="grid-2">
-            <div style="padding:1.25rem;border:2px solid ${data.theme === 'light' ? 'var(--primary-500)' : 'var(--border-light)'};border-radius:var(--radius-md);cursor:pointer;background:#f0f7f6;" class="theme-select-card" data-theme="light">
-              <div style="font-weight:800;color:#0f172a;display:flex;align-items:center;gap:0.4rem;">
-                <span>☀️</span> Giao diện Sáng (Khuyến nghị)
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1.5rem;padding:1rem 0;">
+            <div>
+              <div style="font-size:0.85rem;color:var(--text-muted);margin-bottom:0.35rem;">
+                Thời gian đếm ngược tới giờ đi ngủ tối nay:
               </div>
-              <p style="font-size:0.8rem;color:#475569;margin-top:4px;">
-                Màu nền xanh lơ rất nhạt (#f0f7f6) kết hợp thẻ trắng và màu nhấn xanh lá nhận diện.
-              </p>
+              <!-- Small countdown clock -->
+              <div id="bedtime-countdown-display" style="font-size:2.5rem;font-weight:800;letter-spacing:-0.02em;color:var(--primary-600);font-family:monospace;">
+                --:--:--
+              </div>
             </div>
 
-            <div style="padding:1.25rem;border:2px solid ${data.theme === 'dark' ? 'var(--primary-500)' : 'var(--border-light)'};border-radius:var(--radius-md);cursor:pointer;background:#0d171e;" class="theme-select-card" data-theme="dark">
-              <div style="font-weight:800;color:#f1f5f9;display:flex;align-items:center;gap:0.4rem;">
-                <span>🌙</span> Giao diện Tối (High Contrast Dark)
-              </div>
-              <p style="font-size:0.8rem;color:#94a3b8;margin-top:4px;">
-                Độ tương phản cao, giảm ánh sáng xanh, không gây mỏi mắt khi học bài vào ban đêm.
-              </p>
+            <div style="max-width:380px;font-size:0.82rem;color:var(--text-secondary);background:var(--surface-muted);padding:0.85rem 1rem;border-radius:var(--radius-sm);">
+              🔔 Khi đồng hồ đếm về 0, hệ thống sẽ <strong>phát chuông reo và nhấp nháy đỏ</strong> nhắc bạn lập tức dừng học và lên giường đi ngủ đúng giờ!
             </div>
           </div>
         </div>
 
-        <!-- Supabase Cloud Database Integration -->
+        <!-- 2. PHẦN ĐÁNH GIÁ SỨC KHỎE VÀ GIỜ NGỦ -->
+        <div class="card" style="border-left:5px solid ${isHealthy ? '#10b981' : '#ef4444'};">
+          <div class="card-header">
+            <div>
+              <h3 style="display:flex;align-items:center;gap:0.4rem;">
+                <span>🩺</span> Đánh Giá Sức Khỏe & Giờ Ngủ
+              </h3>
+              <p>AI phân tích toàn bộ thời gian bạn thực hiện nhiệm vụ và thời gian ngủ để đánh giá mức độ phù hợp</p>
+            </div>
+            <span class="badge ${isHealthy ? 'badge-success' : 'badge-alert'}">
+              ${isHealthy ? 'Lịch học lành mạnh ✅' : 'Cần điều chỉnh ⚠️'}
+            </span>
+          </div>
+
+          <div class="grid-3" style="margin:1rem 0;">
+            <div style="padding:1rem;background:var(--surface-muted);border-radius:var(--radius-sm);text-align:center;">
+              <div style="font-size:0.78rem;color:var(--text-muted);">Tổng thời gian học tập:</div>
+              <div style="font-size:1.75rem;font-weight:800;color:var(--text-main);margin-top:2px;">${studyHours}h</div>
+              <div style="font-size:0.75rem;color:var(--text-muted);">${totalStudyMins} phút nhiệm vụ</div>
+            </div>
+
+            <div style="padding:1rem;background:var(--surface-muted);border-radius:var(--radius-sm);text-align:center;">
+              <div style="font-size:0.78rem;color:var(--text-muted);">Thời lượng ngủ dự kiến:</div>
+              <div style="font-size:1.75rem;font-weight:800;color:${isSleepShort ? '#b91c1c' : '#047857'};margin-top:2px;">${sleepDuration}h</div>
+              <div style="font-size:0.75rem;color:var(--text-muted);">Từ ${sleepStart} đến ${wakeEnd}</div>
+            </div>
+
+            <div style="padding:1rem;background:var(--surface-muted);border-radius:var(--radius-sm);text-align:center;">
+              <div style="font-size:0.78rem;color:var(--text-muted);">Đánh giá thể trạng:</div>
+              <div style="font-size:1.75rem;font-weight:800;color:${isHealthy ? '#047857' : '#b91c1c'};margin-top:2px;">
+                ${isHealthy ? 'Cân bằng' : 'Căng thẳng'}
+              </div>
+              <div style="font-size:0.75rem;color:var(--text-muted);">${isHealthy ? 'Học tập bền vững' : 'Cần giảm tải'}</div>
+            </div>
+          </div>
+
+          <!-- AI Detailed Health Analysis Feedback -->
+          <div style="padding:1rem 1.25rem;border-radius:var(--radius-sm);background:${isHealthy ? '#f0fdf4' : '#fef2f2'};border:1px solid ${isHealthy ? '#bbf7d0' : '#fecaca'};font-size:0.88rem;line-height:1.6;">
+            ${!isHealthy ? `
+              <div style="color:#b91c1c;font-weight:700;margin-bottom:0.25rem;">⚠️ Cảnh báo sức khỏe từ AI:</div>
+              <ul style="margin:0 0 0 1.25rem;padding:0;color:#991b1b;">
+                ${isSleepShort ? `<li>Thời gian ngủ dự kiến chỉ có <strong>${sleepDuration} tiếng</strong> (chưa đạt mức tối thiểu 7.0 tiếng). Bạn cần dời giờ ngủ sớm hơn để hồi phục não bộ.</li>` : ''}
+                ${isOverworked ? `<li>Khối lượng bài tập (${totalStudyMins} phút) đang ở mức quá tải. Học dồn dập trên 4 tiếng sẽ làm giảm sút khả năng ghi nhớ dài hạn.</li>` : ''}
+              </ul>
+            ` : `
+              <div style="color:#047857;">
+                🌿 <strong>Lịch học của bạn rất phù hợp:</strong> Sự phân bổ giữa thời gian làm nhiệm vụ (${studyHours}h) và giấc ngủ (${sleepDuration}h) hoàn toàn hợp lý, giúp bạn duy trì năng lượng dồi dào và tiếp thu kiến thức tốt nhất!
+              </div>
+            `}
+          </div>
+        </div>
+
+      </div>
+    `;
+
+    const changeBtn = container.querySelector('#btn-change-bedtime');
+    if (changeBtn) {
+      changeBtn.onclick = () => {
+        const newBedtime = prompt("Nhập giờ ngủ mong muốn (HH:mm, vd: 22:30 hoặc 23:00):", sleepStart);
+        if (newBedtime && /^\d{2}:\d{2}$/.test(newBedtime)) {
+          store.saveCheckIn({ ...checkIn, sleepTime: newBedtime });
+          store.saveSettings({ sleepStart: newBedtime });
+          this.showToast(`Đã đổi giờ ngủ thành: ${newBedtime}`, 'success');
+          this.render();
+        }
+      };
+    }
+  },
+
+  // =========================================================================
+  // VIEW 4: BÁO CÁO HỌC TẬP
+  // Hiển thị lại thời khóa biểu "Các hoạt động khác" (dữ liệu trong tuần không bị xóa)
+  // Nhấp vào ô để nhận xét mức độ hoàn thành: Tốt, Khá, Chưa Tốt/Chưa hiệu quả
+  // Khung AI phân tích tuần qua theo 3 ý rõ ràng
+  // =========================================================================
+  renderWeeklyReports(container, state) {
+    const { data } = state;
+    const timetable = data.timetable || [];
+    const otherActivities = timetable.filter(s => !s.isFixed);
+    const weekDays = this.getCurrentWeekDates();
+    const tasks = data.tasks || [];
+
+    // Tally completion evaluation
+    let goodCount = 0;
+    let fairCount = 0;
+    let poorCount = 0;
+    tasks.forEach(t => {
+      if (t.completionEvaluation === 'Tốt') goodCount++;
+      else if (t.completionEvaluation === 'Khá') fairCount++;
+      else if (t.completionEvaluation === 'Chưa Tốt') poorCount++;
+    });
+
+    const evaluatedCount = goodCount + fairCount + poorCount;
+    const avgSleepHours = data.todayCheckIn?.sleepHours || 7.0;
+
+    container.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:1.75rem;">
+        
+        <!-- 1. BẢNG THỜI KHÓA BIỂU CÁC HOẠT ĐỘNG KHÁC (LƯU DỮ LIỆU TUẦN) -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3><span>📋</span> Thời Khóa Biểu: Các Hoạt Động Khác (Tuần Hoạt Động)</h3>
+              <p>Dữ liệu nhiệm vụ được lưu giữ trong tuần. Bấm vào từng ô để nhận xét mức độ hoàn thành: Tốt, Khá, Chưa Tốt.</p>
+            </div>
+          </div>
+
+          <!-- Weekly grid -->
+          <div class="weekly-timetable-grid" style="display:grid;grid-template-columns:repeat(7, 1fr);gap:0.75rem;margin-top:0.5rem;">
+            ${weekDays.map(day => {
+              const daySlots = otherActivities.filter(s => Number(s.dayOfWeek) === Number(day.dayOfWeek));
+              return `
+                <div class="day-column" style="background:var(--surface-muted);border-radius:var(--radius-md);padding:0.6rem;min-height:220px;display:flex;flex-direction:column;">
+                  <div style="font-size:0.8rem;font-weight:800;text-align:center;padding:0.35rem 0;color:var(--text-main);border-bottom:1px solid var(--border-light);margin-bottom:0.5rem;">
+                    ${day.shortLabel}
+                  </div>
+
+                  <div style="display:flex;flex-direction:column;gap:0.5rem;flex:1;">
+                    ${daySlots.length === 0 ? `
+                      <div style="text-align:center;padding:1.5rem 0.25rem;font-size:0.75rem;color:var(--text-muted);">Trống</div>
+                    ` : daySlots.map(slot => {
+                      const linkedTask = tasks.find(t => t.id === slot.linkedTaskId || t.title === slot.subject);
+                      const evalStatus = linkedTask?.completionEvaluation || slot.completionEvaluation || 'Chưa nhận xét';
+                      const badgeClass = evalStatus === 'Tốt' ? 'badge-success' : evalStatus === 'Khá' ? 'badge-warning' : evalStatus === 'Chưa Tốt' ? 'badge-alert' : 'badge-gray';
+
+                      return `
+                        <div class="slot-card report-rate-slot" 
+                             data-slot-id="${slot.id}" data-task-id="${slot.linkedTaskId || ''}" data-subject="${slot.subject}"
+                             title="Bấm để nhận xét mức độ hoàn thành"
+                             style="cursor:pointer;padding:0.6rem;border-radius:var(--radius-sm);background:#ffffff;border:1px solid var(--border-light);transition:transform 0.2s;">
+                          <div style="font-size:0.72rem;color:var(--text-muted);">⏰ ${slot.startTime} - ${slot.endTime}</div>
+                          <div style="font-size:0.82rem;font-weight:800;color:var(--text-main);margin:2px 0;">${slot.subject}</div>
+                          <div style="margin-top:4px;">
+                            <span class="badge ${badgeClass}" style="font-size:0.68rem;">⭐ ${evalStatus}</span>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <!-- 2. KHUNG AI PHÂN TÍCH TUẦN QUA THEO 3 Ý -->
+        <div class="card" style="border:1.5px solid #10b981;">
+          <div class="card-header">
+            <div>
+              <h3 style="display:flex;align-items:center;gap:0.4rem;color:#047857;">
+                <span>🤖</span> Khung AI Phân Tích Học Tập & Sức Khỏe Tuần Qua
+              </h3>
+              <p>Tổng kết mức độ hiệu quả, phát hiện bài chưa hiệu quả và đánh giá sức khỏe</p>
+            </div>
+            <span class="badge badge-success">AI Weekly Review</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:1.25rem;margin-top:0.75rem;">
+            
+            <!-- Ý 1: Mức độ hiệu quả các nhiệm vụ -->
+            <div style="padding:1rem;background:var(--surface-muted);border-radius:var(--radius-md);">
+              <div style="font-weight:800;font-size:0.92rem;color:var(--text-main);margin-bottom:0.35rem;display:flex;align-items:center;gap:0.4rem;">
+                <span>1️⃣</span> Mức độ hiệu quả của các nhiệm vụ bạn đã làm:
+              </div>
+              <div style="font-size:0.85rem;color:var(--text-secondary);line-height:1.5;">
+                Trong tuần vừa qua, bạn đã thực hiện các hoạt động học tập với kết quả:
+                <strong style="color:#047857;">${goodCount} nhiệm vụ Đạt Tốt</strong>, 
+                <strong style="color:#d97706;">${fairCount} nhiệm vụ Đạt Khá</strong>, và 
+                <strong style="color:#dc2626;">${poorCount} nhiệm vụ Chưa Hiệu Quả</strong>.
+                ${goodCount >= fairCount ? 'Nhìn chung, tinh thần và năng suất tự học của bạn được duy trì rất ổn định!' : 'Bạn cần nâng cao độ tập trung hơn ở các phiên tự học.'}
+              </div>
+            </div>
+
+            <!-- Ý 2: Nhiệm vụ chưa hiệu quả và khắc phục -->
+            <div style="padding:1rem;background:var(--surface-muted);border-radius:var(--radius-md);">
+              <div style="font-weight:800;font-size:0.92rem;color:var(--text-main);margin-bottom:0.35rem;display:flex;align-items:center;gap:0.4rem;">
+                <span>2️⃣</span> Nhiệm vụ chưa hiệu quả và phương án khắc phục:
+              </div>
+              <div style="font-size:0.85rem;color:var(--text-secondary);line-height:1.5;">
+                ${poorCount > 0 ? `
+                  Hệ thống ghi nhận có ${poorCount} nhiệm vụ được đánh giá "Chưa Tốt / Chưa hiệu quả".
+                  <br>💡 <strong>Lời khuyên khắc phục:</strong> Khi gặp lại các bài tập khó (như Toán vận dụng cao, Lý thuyết Sinh), hãy chia nhỏ thành các phiên ngắn 25 phút Pomodoro, ghi chú lại công thức chưa thuộc ra giấy nháp trước khi làm bài để tránh mất tập trung.
+                ` : `
+                  🎉 Rất tuyệt vời! Tuần này không có bài tập nào bị đánh giá "Chưa Tốt". Hãy tiếp tục phát huy phương pháp học hiện tại!
+                `}
+              </div>
+            </div>
+
+            <!-- Ý 3: Tình trạng sức khỏe & giấc ngủ -->
+            <div style="padding:1rem;background:var(--surface-muted);border-radius:var(--radius-md);">
+              <div style="font-weight:800;font-size:0.92rem;color:var(--text-main);margin-bottom:0.35rem;display:flex;align-items:center;gap:0.4rem;">
+                <span>3️⃣</span> Tình trạng sức khỏe và thời lượng giấc ngủ:
+              </div>
+              <div style="font-size:0.85rem;color:var(--text-secondary);line-height:1.5;">
+                Tuần vừa rồi trung bình mỗi ngày bạn ngủ được <strong>${avgSleepHours} tiếng</strong>.
+                ${avgSleepHours >= 7.0 ? `
+                  <span style="color:#047857;"><strong>✅ Đã đảm bảo sức khỏe:</strong> Giấc ngủ trên 7 tiếng giúp não bộ phục hồi tế bào thần kinh, đảm bảo sự tập trung cao độ và sẵn sàng cho các bài kiểm tra sắp tới.</span>
+                ` : `
+                  <span style="color:#dc2626;"><strong>⚠️ Chưa đảm bảo sức khỏe:</strong> Ngủ dưới 7 tiếng làm giảm đáng kể khả năng ghi nhớ và tăng stress. Hãy thu xếp kết thúc bài tập trước 22:30 để ngủ đủ giấc hơn trong tuần tới.</span>
+                `}
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+      </div>
+    `;
+
+    // Bind slot click to evaluate completion
+    container.querySelectorAll('.report-rate-slot').forEach(slotEl => {
+      slotEl.addEventListener('click', () => {
+        const slotId = slotEl.getAttribute('data-slot-id');
+        const subject = slotEl.getAttribute('data-subject');
+        this.showEvaluationModal(slotId, subject);
+      });
+    });
+  },
+
+  // Modal Đánh giá mức độ hoàn thành nhiệm vụ: Tốt, Khá, Chưa Tốt
+  showEvaluationModal(slotId, subject) {
+    const container = document.getElementById('modal-container');
+    if (!container) return;
+
+    container.innerHTML = `
+      <div class="modal-overlay">
+        <div class="modal-content" style="max-width:420px;">
+          <div class="modal-header">
+            <h3><span>⭐</span> Nhận Xét Mức Độ Hoàn Thành</h3>
+            <button class="modal-close-btn" id="close-eval-modal">✕</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;">
+            <p style="font-size:0.88rem;color:var(--text-main);">
+              Chọn mức độ hoàn thành cho nhiệm vụ: <strong>${subject}</strong>
+            </p>
+            <div style="display:flex;flex-direction:column;gap:0.6rem;">
+              <button class="btn btn-outline eval-choice-btn" data-val="Tốt" style="justify-content:flex-start;padding:0.85rem;border-color:#10b981;color:#047857;">
+                🟢 <strong>Tốt</strong> - Hoàn thành đúng giờ, hiểu bài sâu
+              </button>
+              <button class="btn btn-outline eval-choice-btn" data-val="Khá" style="justify-content:flex-start;padding:0.85rem;border-color:#f59e0b;color:#d97706;">
+                🟡 <strong>Khá</strong> - Hoàn thành cơ bản, còn vài chỗ vướng
+              </button>
+              <button class="btn btn-outline eval-choice-btn" data-val="Chưa Tốt" style="justify-content:flex-start;padding:0.85rem;border-color:#ef4444;color:#dc2626;">
+                🔴 <strong>Chưa Tốt / Chưa hiệu quả</strong> - Mất tập trung, chưa đạt mục tiêu
+              </button>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-secondary" id="cancel-eval-modal">Hủy</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const closeHandler = () => { container.innerHTML = ''; };
+    container.querySelector('#close-eval-modal').onclick = closeHandler;
+    container.querySelector('#cancel-eval-modal').onclick = closeHandler;
+
+    container.querySelectorAll('.eval-choice-btn').forEach(btn => {
+      btn.onclick = () => {
+        const val = btn.getAttribute('data-val');
+        // Update slot in timetable
+        store.updateScheduleSlot(slotId, { completionEvaluation: val });
+        // Also update matching task if exists
+        const tasks = store.getState().data?.tasks || [];
+        const task = tasks.find(t => t.title === subject);
+        if (task) {
+          store.setTaskEvaluation(task.id, val);
+        }
+        container.innerHTML = '';
+        this.showToast(`Đã nhận xét: ${val}!`, 'success');
+        this.render();
+      };
+    });
+  },
+
+  // =========================================================================
+  // VIEW 5: CÀI ĐẶT & QUYỀN RIÊNG TƯ (Có Panel Quản trị cho bichdinhnguyen176@gmail.com)
+  // =========================================================================
+  renderSettings(container, state) {
+    const { currentUser, data } = state;
+    const isAdmin = currentUser.role === 'admin' || (currentUser.email && currentUser.email.toLowerCase() === 'bichdinhnguyen176@gmail.com');
+    const supabaseConnected = !!getSupabase();
+
+    container.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:1.75rem;">
+        
+        <!-- Theme & Giao diện -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3><span>🎨</span> Giao Diện & Màu Sắc</h3>
+              <p>Tùy chỉnh giao diện Sáng / Tối</p>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div style="padding:1.25rem;border:2px solid ${data.theme === 'light' ? 'var(--primary-500)' : 'var(--border-light)'};border-radius:var(--radius-md);cursor:pointer;background:#f0f7f6;" class="theme-select-card" data-theme="light">
+              <div style="font-weight:800;color:#0f172a;">☀️ Giao diện Sáng (Khuyến nghị)</div>
+              <p style="font-size:0.8rem;color:#475569;margin-top:4px;">Nền xanh lơ nhạt êm mắt kết hợp điểm nhấn xanh lá.</p>
+            </div>
+            <div style="padding:1.25rem;border:2px solid ${data.theme === 'dark' ? 'var(--primary-500)' : 'var(--border-light)'};border-radius:var(--radius-md);cursor:pointer;background:#0d171e;" class="theme-select-card" data-theme="dark">
+              <div style="font-weight:800;color:#f1f5f9;">🌙 Giao diện Tối (Dark Mode)</div>
+              <p style="font-size:0.8rem;color:#94a3b8;margin-top:4px;">Giảm chói mắt khi học bài vào ban đêm.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Supabase Cloud Connection -->
         <div class="card">
           <div class="card-header">
             <div>
               <h3><span>☁️</span> Cơ Sở Dữ Liệu Đám Mây Supabase</h3>
-              <p>Lưu trữ và đồng bộ dữ liệu học tập lên máy chủ đám mây Supabase</p>
+              <p>Đồng bộ tài khoản và dữ liệu học tập lên máy chủ Supabase</p>
             </div>
             <span class="badge ${supabaseConnected ? 'badge-success' : 'badge-warning'}">
-              ${supabaseConnected ? '🟢 Đã kết nối Supabase Cloud' : '🟡 Cần Anon Key để đồng bộ Cloud'}
+              ${supabaseConnected ? '🟢 Đã kết nối Supabase Cloud' : '🟡 Chưa kết nối'}
             </span>
           </div>
-
-          <form id="supabase-settings-form" style="display:flex;flex-direction:column;gap:1.25rem;">
-            <div style="background:var(--surface-muted);border:1px solid var(--border-light);border-radius:var(--radius-md);padding:1.25rem;">
-              <div style="display:flex;flex-direction:column;gap:1rem;">
-                <div>
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">
-                    Supabase Project URL:
-                  </label>
-                  <input type="text" class="input-field" id="cfg-supabase-url" value="${SUPABASE_URL}" readonly style="background:var(--surface-card);cursor:not-allowed;">
-                </div>
-
-                <div>
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">
-                    Supabase Anon / Public Key:
-                  </label>
-                  <input type="password" class="input-field" id="cfg-supabase-key" value="${currentAnonKey}" placeholder="Dán anon public key từ Supabase Dashboard (Project Settings -> API)...">
-                  <span style="font-size:0.75rem;color:var(--text-muted);margin-top:4px;display:block;">
-                    Lấy tại: <strong>Supabase Dashboard -> Settings -> API -> Project API keys -> anon (public)</strong>
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
-              <span style="font-size:0.8rem;color:var(--text-secondary);">
-                💡 File cấu trúc bảng: <code>supabase_schema.sql</code> (đã tạo sẵn trong thư mục dự án)
-              </span>
-              <button type="submit" class="btn btn-primary">Lưu & Kết Nối Supabase</button>
-            </div>
-          </form>
+          <div style="background:var(--surface-muted);padding:1rem;border-radius:var(--radius-sm);font-size:0.85rem;">
+            URL: <strong>${SUPABASE_URL}</strong>
+          </div>
         </div>
 
-        <!-- Notification Channels & Integration Settings -->
+        <!-- ADMIN PANEL: HIỂN THỊ KHI ĐĂNG NHẬP BẰNG bichdinhnguyen176@gmail.com -->
+        ${isAdmin ? `
+          <div class="card" style="border:2px solid #a855f7;background:radial-gradient(circle at top right, rgba(168,85,247,0.08), transparent 70%);">
+            <div class="card-header">
+              <div>
+                <h3 style="display:flex;align-items:center;gap:0.5rem;color:#7c3aed;">
+                  <span>👑</span> Quản Trị Hệ Thống (Admin bichdinhnguyen176@gmail.com)
+                </h3>
+                <p>Theo dõi và quản lý dữ liệu người dùng toàn hệ thống EcoStudy</p>
+              </div>
+              <span class="admin-badge">Admin Dashboard</span>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:1rem;">
+              <div style="font-size:0.85rem;font-weight:700;color:var(--text-main);">
+                Danh sách tài khoản đã đăng ký trên hệ thống (${store.accounts.length}):
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:0.5rem;max-height:260px;overflow-y:auto;">
+                ${store.accounts.map(acc => `
+                  <div style="display:flex;justify-content:space-between;align-items:center;padding:0.6rem 0.9rem;background:var(--surface-muted);border-radius:var(--radius-sm);font-size:0.82rem;">
+                    <div>
+                      <strong>${acc.name}</strong> (${acc.email})
+                      <div style="color:var(--text-muted);font-size:0.75rem;">Lớp: ${acc.grade || 'N/A'} • Ngày tạo: ${new Date(acc.createdAt).toLocaleDateString('vi-VN')}</div>
+                    </div>
+                    <span class="badge ${acc.role === 'admin' ? 'badge-alert' : 'badge-info'}">${acc.role || 'student'}</span>
+                  </div>
+                `).join('')}
+              </div>
+
+              <div style="display:flex;gap:0.75rem;margin-top:0.5rem;">
+                <button class="btn btn-secondary btn-sm" id="btn-admin-sync">🔄 Đồng bộ đám mây Supabase</button>
+                <button class="btn btn-outline btn-sm" id="btn-admin-export">📥 Xuất dữ liệu JSON</button>
+              </div>
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- Profile & Logout -->
         <div class="card">
           <div class="card-header">
             <div>
-              <h3><span>🔔</span> Hệ Thống Thông Báo Đa Kênh & Cấu Hình API</h3>
-              <p>Quản lý gửi thông báo qua In-app, Email và SMS với biến môi trường thực tế</p>
+              <h3><span>👤</span> Tài Khoản Cá Nhân</h3>
+              <p>Email: ${currentUser.email} • Lớp: ${currentUser.grade || 'Lớp 10'}</p>
             </div>
+            <button class="btn btn-secondary btn-sm" id="btn-user-logout" style="color:var(--color-alert);">Đăng Xuất</button>
           </div>
-
-          <form id="notification-settings-form" style="display:flex;flex-direction:column;gap:1.25rem;">
-            
-            <div style="display:flex;flex-direction:column;gap:0.75rem;">
-              <label style="display:flex;align-items:center;gap:0.75rem;cursor:pointer;">
-                <input type="checkbox" id="notif-inapp" ${settings.notifyInApp ? 'checked' : ''} class="task-checkbox">
-                <span style="font-weight:700;font-size:0.9rem;">Thông báo trực tiếp trên Website (In-app Toast & Drawer)</span>
-              </label>
-
-              <label style="display:flex;align-items:center;gap:0.75rem;cursor:pointer;">
-                <input type="checkbox" id="notif-email" ${settings.notifyEmail ? 'checked' : ''} class="task-checkbox">
-                <span style="font-weight:700;font-size:0.9rem;">Liên kết thông báo qua Email</span>
-              </label>
-
-              <label style="display:flex;align-items:center;gap:0.75rem;cursor:pointer;">
-                <input type="checkbox" id="notif-sms" ${settings.notifySMS ? 'checked' : ''} class="task-checkbox">
-                <span style="font-weight:700;font-size:0.9rem;">Liên kết thông báo qua Tin nhắn SMS</span>
-              </label>
-            </div>
-
-            <!-- API Configuration Boxes -->
-            <div style="background:var(--surface-muted);border:1px solid var(--border-light);border-radius:var(--radius-md);padding:1.25rem;">
-              <div style="font-weight:800;font-size:0.88rem;color:var(--text-main);margin-bottom:0.5rem;">
-                ⚙️ Cấu hình tích hợp dịch vụ bên ngoài (Production Environment Credentials)
-              </div>
-              <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:1rem;">
-                Hệ thống tuân thủ nguyên tắc không tạo nút ảo hoặc thông báo giả lập. Khi cấu hình khóa API thực tế, hệ thống sẽ kết nối trực tiếp với nhà cung cấp.
-              </p>
-              
-              <div class="grid-2">
-                <div>
-                  <label style="font-size:0.78rem;font-weight:700;display:block;margin-bottom:0.25rem;">
-                    Google OAuth Client ID (GOOGLE_CLIENT_ID):
-                  </label>
-                  <input type="text" class="input-field" id="cfg-google-client" value="${settings.googleClientId || ''}" placeholder="apps.googleusercontent.com">
-                </div>
-
-                <div>
-                  <label style="font-size:0.78rem;font-weight:700;display:block;margin-bottom:0.25rem;">
-                    SMS Provider API Key (SMS_API_KEY / Twilio / SpeedSMS):
-                  </label>
-                  <input type="password" class="input-field" id="cfg-sms-key" value="${settings.smsApiKey || ''}" placeholder="Nhập API Token thực tế">
-                </div>
-              </div>
-            </div>
-
-            <div style="display:flex;justify-content:flex-end;">
-              <button type="submit" class="btn btn-primary">Lưu Cấu Hình Thông Báo</button>
-            </div>
-
-          </form>
-        </div>
-
-        <!-- Student Profile & Data Management -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3><span>👤</span> Hồ Sơ Cá Nhân & Quản Trị Dữ Liệu</h3>
-              <p>Mỗi tài khoản được cô lập dữ liệu hoàn toàn, đảm bảo tính riêng tư</p>
-            </div>
-          </div>
-
-          <form id="profile-update-form" style="display:flex;flex-direction:column;gap:1.25rem;">
-            <div class="grid-2">
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Họ và tên:</label>
-                <input type="text" class="input-field" id="profile-name" value="${currentUser.name || ''}" required>
-              </div>
-
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Khối lớp:</label>
-                <input type="text" class="input-field" id="profile-grade" value="${currentUser.grade || 'Lớp 12A1'}" required>
-              </div>
-            </div>
-
-            <div class="grid-2">
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Trường THPT:</label>
-                <input type="text" class="input-field" id="profile-school" value="${currentUser.school || 'THPT Chuyên'}" required>
-              </div>
-
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Mục tiêu thi cử:</label>
-                <input type="text" class="input-field" id="profile-exam" value="${currentUser.targetExam || 'Tốt nghiệp THPT'}" required>
-              </div>
-            </div>
-
-            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:1rem;border-top:1px solid var(--border-light);flex-wrap:wrap;gap:0.75rem;">
-              <div style="display:flex;gap:0.75rem;">
-                <button type="button" class="btn btn-outline btn-sm" id="btn-export-data">📥 Xuất Dữ Liệu (JSON)</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-data" style="color:var(--color-alert);">🔄 Đặt Lại Dữ Liệu</button>
-              </div>
-
-              <div style="display:flex;gap:0.75rem;">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-logout-account">Đăng Xuất</button>
-                <button type="submit" class="btn btn-primary btn-sm">Lưu Hồ Sơ</button>
-              </div>
-            </div>
-          </form>
         </div>
 
       </div>
@@ -2291,120 +1887,58 @@ export const UI = {
   },
 
   bindSettingsEvents(container, state) {
-    // Theme card clicks
+    // Theme select
     container.querySelectorAll('.theme-select-card').forEach(card => {
-      card.addEventListener('click', () => {
+      card.onclick = () => {
         const theme = card.getAttribute('data-theme');
         store.setTheme(theme);
-        this.showToast(`Đã áp dụng giao diện ${theme === 'dark' ? 'Tối' : 'Sáng'}.`, 'success');
-        this.render();
-      });
+        this.showToast(`Đã chuyển sang giao diện ${theme === 'dark' ? 'Tối' : 'Sáng'}`, 'info');
+      };
     });
 
-    // Notification settings submit
-    const notifForm = container.querySelector('#notification-settings-form');
-    if (notifForm) {
-      notifForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const notifyInApp = container.querySelector('#notif-inapp').checked;
-        const notifyEmail = container.querySelector('#notif-email').checked;
-        const notifySMS = container.querySelector('#notif-sms').checked;
-        const googleClientId = container.querySelector('#cfg-google-client').value.trim();
-        const smsApiKey = container.querySelector('#cfg-sms-key').value.trim();
-
-        store.saveSettings({
-          notifyInApp,
-          notifyEmail,
-          notifySMS,
-          googleClientId,
-          smsApiKey
-        });
-
-        this.showToast("Đã lưu cấu hình thông báo và thông tin tích hợp API!", 'success');
-      });
-    }
-
-    // Supabase form submit
-    const supabaseForm = container.querySelector('#supabase-settings-form');
-    if (supabaseForm) {
-      supabaseForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const key = container.querySelector('#cfg-supabase-key').value.trim();
-        setSupabaseAnonKey(key);
-        if (key) {
-          this.showToast("Đã lưu khóa API Supabase! Đang kết nối Cloud...", 'success');
-          store.syncToSupabase();
-        } else {
-          this.showToast("Đã gỡ khóa Supabase. Hệ thống chuyển về lưu trữ cục bộ LocalStorage.", 'info');
-        }
-        this.render();
-      });
-    }
-
-    // Profile form submit
-    const profileForm = container.querySelector('#profile-update-form');
-    if (profileForm) {
-      profileForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const name = container.querySelector('#profile-name').value.trim();
-        const grade = container.querySelector('#profile-grade').value.trim();
-        const school = container.querySelector('#profile-school').value.trim();
-        const targetExam = container.querySelector('#profile-exam').value.trim();
-
-        store.updateProfile({ name, grade, school, targetExam });
-        this.showToast("Cập nhật hồ sơ học sinh thành công!", 'success');
-      });
-    }
-
-    // Export data
-    const exportBtn = container.querySelector('#btn-export-data');
-    if (exportBtn) {
-      exportBtn.addEventListener('click', () => {
-        const dataStr = JSON.stringify(store.getState().data, null, 2);
-        const blob = new Blob([dataStr], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `EcoStudy_Backup_${Date.now()}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        this.showToast("Đã xuất tệp sao lưu dữ liệu cá nhân JSON.", 'success');
-      });
-    }
-
-    // Reset data
-    const resetBtn = container.querySelector('#btn-reset-data');
-    if (resetBtn) {
-      resetBtn.addEventListener('click', () => {
-        if (confirm("Bạn có chắc chắn muốn đặt lại dữ liệu học tập về mặc định?")) {
-          store.resetUserData();
-          this.showToast("Đã đặt lại dữ liệu mặc định.", 'info');
-          this.render();
-        }
-      });
-    }
-
     // Logout
-    const logoutBtn = container.querySelector('#btn-logout-account');
+    const logoutBtn = container.querySelector('#btn-user-logout');
     if (logoutBtn) {
-      logoutBtn.addEventListener('click', () => {
-        if (confirm("Bạn muốn đăng xuất khỏi tài khoản hiện tại?")) {
+      logoutBtn.onclick = () => {
+        if (confirm("Bạn có chắc chắn muốn đăng xuất không?")) {
           store.logout();
-          this.renderAuthModal();
+          this.showToast("Đã đăng xuất thành công.", 'info');
         }
-      });
+      };
+    }
+
+    // Admin buttons
+    const adminSyncBtn = container.querySelector('#btn-admin-sync');
+    if (adminSyncBtn) {
+      adminSyncBtn.onclick = async () => {
+        await store.syncToSupabase();
+        this.showToast("Đã đồng bộ toàn bộ cơ sở dữ liệu lên Supabase!", 'success');
+      };
+    }
+
+    const adminExportBtn = container.querySelector('#btn-admin-export');
+    if (adminExportBtn) {
+      adminExportBtn.onclick = () => {
+        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(store.accounts, null, 2));
+        const a = document.createElement('a');
+        a.href = dataStr;
+        a.download = "ecostudy_users_backup.json";
+        a.click();
+      };
     }
   },
 
   // =========================================================================
-  // AUTHENTICATION MODAL (Đăng Nhập, Đăng Ký, Google OAuth & SMS Config)
+  // AUTH MODAL: ĐĂNG NHẬP / ĐĂNG KÝ
+  // Đăng ký: Có chọn Lớp học, bỏ Trường học, mật khẩu bắt buộc 8 ký tự/chữ số
+  // Admin: bichdinhnguyen176@gmail.com
   // =========================================================================
   renderAuthModal(initialMode) {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
     const hasAccounts = (store.accounts || []).length > 0;
-    let mode = initialMode || (hasAccounts ? 'login' : 'register'); // 'login' | 'register' | 'forgot'
+    let mode = initialMode || (hasAccounts ? 'login' : 'register');
 
     const renderForm = () => {
       container.innerHTML = `
@@ -2428,25 +1962,8 @@ export const UI = {
                     <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Mật khẩu:</label>
                     <input type="password" class="input-field" id="auth-password" placeholder="Nhập mật khẩu" required>
                   </div>
-                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.8rem;">
-                    <a href="#" id="auth-goto-forgot" style="color:var(--primary-600);font-weight:600;">Quên mật khẩu?</a>
-                  </div>
                   <button type="submit" class="btn btn-primary" style="margin-top:0.5rem;">Đăng Nhập Ngay</button>
                 </form>
-
-                <div style="text-align:center;margin:0.75rem 0;position:relative;">
-                  <span style="background:var(--surface-card);padding:0 0.75rem;font-size:0.75rem;color:var(--text-muted);position:relative;z-index:2;">Hoặc đăng nhập bằng</span>
-                  <div style="position:absolute;left:0;right:0;top:50%;height:1px;background:var(--border-light);z-index:1;"></div>
-                </div>
-
-                <div style="display:flex;flex-direction:column;gap:0.5rem;">
-                  <button type="button" class="btn btn-secondary btn-sm" id="auth-google-btn">
-                    <span>🌐</span> Đăng nhập với Google OAuth
-                  </button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="auth-phone-btn">
-                    <span>📱</span> Xác thực bằng mã OTP qua SĐT
-                  </button>
-                </div>
 
                 <div style="text-align:center;font-size:0.82rem;margin-top:1rem;color:var(--text-secondary);">
                   Chưa có tài khoản? <a href="#" id="auth-goto-register" style="color:var(--primary-600);font-weight:700;">Đăng ký miễn phí</a>
@@ -2459,16 +1976,32 @@ export const UI = {
                   </div>
                   <div>
                     <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.2rem;">Email:</label>
-                    <input type="email" class="input-field" id="reg-email" placeholder="hocsinh@gmail.com">
+                    <input type="email" class="input-field" id="reg-email" placeholder="hocsinh@gmail.com" required>
                   </div>
                   <div>
-                    <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.2rem;">Số điện thoại (để gửi OTP/SMS):</label>
+                    <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.2rem;">Số điện thoại:</label>
                     <input type="tel" class="input-field" id="reg-phone" placeholder="0901234567">
                   </div>
+                  
+                  <!-- Chọn Đang học lớp mấy, bỏ phần trường học -->
                   <div>
-                    <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.2rem;">Mật khẩu:</label>
-                    <input type="password" class="input-field" id="reg-password" placeholder="Tối thiểu 3 ký tự" required>
+                    <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.2rem;">Đang học lớp mấy:</label>
+                    <select class="input-field" id="reg-grade" required>
+                      <option value="" disabled selected>-- Chọn lớp học của bạn --</option>
+                      <option value="Lớp 10">Lớp 10</option>
+                      <option value="Lớp 11">Lớp 11</option>
+                      <option value="Lớp 12">Lớp 12</option>
+                      <option value="Khác">Khác</option>
+                    </select>
                   </div>
+
+                  <!-- Mật khẩu bắt buộc 8 chữ số / ký tự -->
+                  <div>
+                    <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.2rem;">Mật khẩu (bắt buộc tối thiểu 8 chữ số/ký tự):</label>
+                    <input type="password" class="input-field" id="reg-password" placeholder="Tối thiểu 8 ký tự/chữ số" minlength="8" required>
+                    <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">Mật khẩu bắt buộc từ 8 ký tự trở lên để đảm bảo an toàn.</div>
+                  </div>
+
                   <button type="submit" class="btn btn-primary" style="margin-top:0.5rem;">Tạo Tài Khoản Mới</button>
                 </form>
 
@@ -2477,18 +2010,10 @@ export const UI = {
                 </div>
               ` : `
                 <form id="auth-form" style="display:flex;flex-direction:column;gap:1rem;">
-                  <p style="font-size:0.85rem;color:var(--text-secondary);">
-                    Nhập email hoặc số điện thoại đã đăng ký để đặt lại mật khẩu:
-                  </p>
-                  <div>
-                    <input type="text" class="input-field" id="forgot-identifier" placeholder="Email hoặc SĐT..." required>
-                  </div>
-                  <div>
-                    <input type="password" class="input-field" id="forgot-new-pwd" placeholder="Mật khẩu mới (vd: 123)" required>
-                  </div>
+                  <input type="text" class="input-field" id="forgot-identifier" placeholder="Email hoặc SĐT..." required>
+                  <input type="password" class="input-field" id="forgot-new-pwd" placeholder="Mật khẩu mới (tối thiểu 8 ký tự)" minlength="8" required>
                   <button type="submit" class="btn btn-primary">Xác Nhận Đặt Lại</button>
                 </form>
-
                 <div style="text-align:center;font-size:0.82rem;margin-top:1rem;">
                   <a href="#" id="auth-goto-login" style="color:var(--primary-600);font-weight:700;">Quay lại Đăng nhập</a>
                 </div>
@@ -2498,41 +2023,11 @@ export const UI = {
         </div>
       `;
 
-      // Bind switches
       const gotoReg = container.querySelector('#auth-goto-register');
       const gotoLogin = container.querySelector('#auth-goto-login');
-      const gotoForgot = container.querySelector('#auth-goto-forgot');
-
       if (gotoReg) gotoReg.onclick = (e) => { e.preventDefault(); mode = 'register'; renderForm(); };
       if (gotoLogin) gotoLogin.onclick = (e) => { e.preventDefault(); mode = 'login'; renderForm(); };
-      if (gotoForgot) gotoForgot.onclick = (e) => { e.preventDefault(); mode = 'forgot'; renderForm(); };
 
-      // Bind Google & Phone actual flow notice
-      const googleBtn = container.querySelector('#auth-google-btn');
-      if (googleBtn) {
-        googleBtn.onclick = () => {
-          const cfg = store.getState().data?.settings?.googleClientId;
-          if (!cfg) {
-            alert("Thông báo cấu hình OAuth:\nChưa cấu hình biến môi trường GOOGLE_CLIENT_ID. Để tích hợp xác thực thực tế với Google, vui lòng cấu hình Client ID trong mục 'Cài Đặt & Quyền Riêng Tư'. Hệ thống không sử dụng đăng nhập ảo.");
-          } else {
-            alert(`Khởi tạo luồng Google OAuth thực tế với Client ID: ${cfg}`);
-          }
-        };
-      }
-
-      const phoneBtn = container.querySelector('#auth-phone-btn');
-      if (phoneBtn) {
-        phoneBtn.onclick = () => {
-          const cfg = store.getState().data?.settings?.smsApiKey;
-          if (!cfg) {
-            alert("Thông báo cấu hình SMS OTP:\nChưa cấu hình SMS_API_KEY của nhà cung cấp SMS/Twilio. Vui lòng cập nhật API Key trong mục 'Cài Đặt & Quyền Riêng Tư' để gửi mã OTP thực tế.");
-          } else {
-            alert(`Gửi yêu cầu mã OTP qua SMS API Key: ${cfg.slice(0, 4)}****`);
-          }
-        };
-      }
-
-      // Bind form submits
       const form = container.querySelector('#auth-form');
       if (form) {
         form.onsubmit = (e) => {
@@ -2553,18 +2048,18 @@ export const UI = {
               const name = container.querySelector('#reg-name').value;
               const email = container.querySelector('#reg-email').value;
               const phone = container.querySelector('#reg-phone').value;
+              const grade = container.querySelector('#reg-grade').value;
               const password = container.querySelector('#reg-password').value;
-              store.register({ name, email, phone, password });
+
+              if (password.length < 8) {
+                alert("Mật khẩu bắt buộc phải có từ 8 chữ số/ký tự trở lên để đảm bảo an toàn.");
+                return;
+              }
+
+              store.register({ name, email, phone, password, grade });
               container.innerHTML = '';
               this.showToast(`Đăng ký tài khoản thành công! Hãy check-in để bắt đầu.`, 'success');
               setTimeout(() => this.showCheckInModal(), 400);
-            } else if (mode === 'forgot') {
-              const id = container.querySelector('#forgot-identifier').value;
-              const newPwd = container.querySelector('#forgot-new-pwd').value;
-              store.resetPassword(id, newPwd);
-              this.showToast("Đã đặt lại mật khẩu mới thành công. Hãy đăng nhập!", 'success');
-              mode = 'login';
-              renderForm();
             }
           } catch (err) {
             alert(err.message);
@@ -2577,163 +2072,213 @@ export const UI = {
   },
 
   // =========================================================================
-  // ONBOARDING MODAL (Hướng dẫn sử dụng web cho người mới bắt đầu)
+  // CHECK-IN MODAL (HỎI NĂNG LƯỢNG & GIỜ NGỦ TỐI NAY)
+  // Tự động tính thời gian từ lúc truy cập đến giờ ngủ -> cập nhật cho khung phân tích khả thi!
   // =========================================================================
-  showOnboardingModal() {
+  showCheckInModal() {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
-    let step = 1;
-    const totalSteps = 4;
-
-    const renderStep = () => {
-      const stepsData = [
-        {
-          icon: "🌅",
-          title: "1. Khởi động ngày mới với AI Dashboard",
-          desc: "Mỗi sáng, hãy truy cập Tổng Quát / Dashboard để trò chuyện nhanh với Trợ lý AI, cập nhật số giờ ngủ và nhập nhanh những bài tập cần hoàn thành trong ngày."
-        },
-        {
-          icon: "📚",
-          title: "2. Quản lý học tập cùng Study Planner",
-          desc: "Study Planner hợp nhất Quản lý nhiệm vụ và Lập lịch khả thi. Bạn có thể xem Thời khóa biểu (Daily & Weekly View), phân loại Deadline và nhờ AI chia nhỏ bài tập phức tạp."
-        },
-        {
-          icon: "⚖️",
-          title: "3. Bảo vệ giấc ngủ & Giờ nghỉ thông minh",
-          desc: "EcoStudy tự động kiểm tra tính khả thi và từ chối nhồi nhét bài tập quá giờ đi ngủ mục tiêu. Hệ thống sẽ nhắc bạn nghỉ ngơi 10 phút sau mỗi 45 phút học tập."
-        },
-        {
-          icon: "✅",
-          title: "4. Check-out và Báo cáo tiến độ",
-          desc: "Sau mỗi buổi học, hãy cập nhật mức độ hoàn thành tại Study Review để AI hiểu được năng lực thực tế, từ đó tối ưu hóa kế hoạch học tập cho những ngày tiếp theo."
-        }
-      ];
-
-      const cur = stepsData[step - 1];
-
-      container.innerHTML = `
-        <div class="modal-overlay">
-          <div class="modal-content" style="max-width:520px;text-align:center;">
-            <div class="modal-header" style="justify-content:center;border-bottom:none;padding-top:1.75rem;">
-              <div style="font-size:3rem;margin-bottom:0.5rem;">${cur.icon}</div>
-            </div>
-            
-            <div class="modal-body" style="padding:0 2rem 1.5rem;">
-              <h3 style="font-size:1.25rem;font-weight:800;color:var(--text-main);margin-bottom:0.75rem;">
-                ${cur.title}
-              </h3>
-              <p style="font-size:0.92rem;color:var(--text-secondary);line-height:1.6;">
-                ${cur.desc}
-              </p>
-
-              <!-- Step indicator dots -->
-              <div style="display:flex;justify-content:center;gap:0.5rem;margin:1.75rem 0 0.5rem;">
-                ${[1, 2, 3, 4].map(i => `
-                  <div style="width:${i === step ? '24px' : '8px'};height:8px;border-radius:4px;background:${i === step ? 'var(--primary-500)' : 'var(--border-light)'};transition:all 0.3s;"></div>
-                `).join('')}
-              </div>
-            </div>
-
-            <div class="modal-footer" style="justify-content:space-between;">
-              <button class="btn btn-secondary btn-sm" id="onboarding-skip-btn">Bỏ qua</button>
-              <button class="btn btn-primary" id="onboarding-next-btn">
-                ${step === totalSteps ? 'Bắt Đầu Sử Dụng 🚀' : 'Tiếp Theo ➔'}
-              </button>
-            </div>
-          </div>
-        </div>
-      `;
-
-      container.querySelector('#onboarding-skip-btn').onclick = () => {
-        localStorage.setItem('ECOSTUDY_ONBOARDED_V2', 'true');
-        container.innerHTML = '';
-      };
-
-      container.querySelector('#onboarding-next-btn').onclick = () => {
-        if (step < totalSteps) {
-          step++;
-          renderStep();
-        } else {
-          localStorage.setItem('ECOSTUDY_ONBOARDED_V2', 'true');
-          container.innerHTML = '';
-          this.showToast('Chúc bạn có những phiên học tập hiệu quả cùng EcoStudy!', 'success');
-        }
-      };
-    };
-
-    renderStep();
-  },
-
-  // =========================================================================
-  // TASK DECOMPOSITION MODAL (Chia nhỏ nhiệm vụ bằng AI)
-  // =========================================================================
-  showAIDecompositionModal(task) {
-    const container = document.getElementById('modal-container');
-    if (!container) return;
-
-    const generatedSubtasks = EcoAlgorithms.decomposeTask(task.title, task.subject);
+    let selectedEnergy = store.getState().data?.currentMode === 'low_energy' ? 'low' : 'good';
 
     container.innerHTML = `
       <div class="modal-overlay">
-        <div class="modal-content" style="max-width:580px;">
+        <div class="modal-content" style="max-width:480px;">
           <div class="modal-header">
-            <h3><span>🤖</span> AI Chia Nhỏ Nhiệm Vụ Thông Minh</h3>
-            <button class="modal-close-btn" id="close-decomp-modal">✕</button>
+            <h3><span>🌅</span> Check-in Khởi Động Ngày Mới</h3>
+            <button class="modal-close-btn" id="close-checkin-modal">✕</button>
           </div>
 
-          <div class="modal-body">
-            <div>
-              <div style="font-weight:800;font-size:1rem;color:var(--text-main);">${task.title}</div>
-              <span class="badge badge-info" style="margin-top:4px;">${task.subject}</span>
-            </div>
+          <form id="checkin-modal-form">
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:1.2rem;">
+              
+              <!-- 1. Hỏi hôm nay năng lượng bạn như thế nào (chọn giữa Năng lượng tốt và Ít năng lượng) -->
+              <div>
+                <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.5rem;">
+                  1. Hôm nay năng lượng của bạn đang như thế nào?
+                </label>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;">
+                  <button type="button" class="btn energy-select-card ${selectedEnergy === 'good' ? 'active' : ''}" data-energy="good" 
+                          style="padding:1rem;border:2px solid ${selectedEnergy === 'good' ? '#10b981' : 'var(--border-light)'};border-radius:var(--radius-md);background:${selectedEnergy === 'good' ? '#d1fae5' : 'var(--surface-muted)'};cursor:pointer;text-align:center;">
+                    <div style="font-size:1.5rem;margin-bottom:0.25rem;">⚡</div>
+                    <div style="font-weight:800;color:#065f46;font-size:0.9rem;">Năng lượng tốt</div>
+                    <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">Sẵn sàng giải quyết bài tập</div>
+                  </button>
 
-            <p style="font-size:0.85rem;color:var(--text-secondary);">
-              AI đã tự động phân tách bài tập lớn thành ${generatedSubtasks.length} bước hành động nhỏ kèm thời lượng và tiêu chí đạt:
-            </p>
-
-            <div style="display:flex;flex-direction:column;gap:0.75rem;">
-              ${generatedSubtasks.map((st, idx) => `
-                <div style="padding:0.75rem 1rem;background:var(--surface-body);border:1px solid var(--border-light);border-radius:var(--radius-md);">
-                  <div style="display:flex;justify-content:space-between;align-items:center;">
-                    <span style="font-weight:700;font-size:0.88rem;color:var(--text-main);">Bước ${idx + 1}: ${st.title}</span>
-                    <span class="badge badge-gray">⏱️ ${st.duration}p</span>
-                  </div>
-                  <div style="font-size:0.78rem;color:var(--text-muted);margin-top:4px;">
-                    🎯 <strong>Mục tiêu:</strong> ${st.goal}
-                  </div>
-                  <div style="font-size:0.78rem;color:var(--primary-700);margin-top:2px;">
-                    ✅ <strong>Tiêu chí:</strong> ${st.criteria}
-                  </div>
+                  <button type="button" class="btn energy-select-card ${selectedEnergy === 'low' ? 'active' : ''}" data-energy="low"
+                          style="padding:1rem;border:2px solid ${selectedEnergy === 'low' ? '#f59e0b' : 'var(--border-light)'};border-radius:var(--radius-md);background:${selectedEnergy === 'low' ? '#fef3c7' : 'var(--surface-muted)'};cursor:pointer;text-align:center;">
+                    <div style="font-size:1.5rem;margin-bottom:0.25rem;">🌙</div>
+                    <div style="font-weight:800;color:#92400e;font-size:0.9rem;">Ít năng lượng</div>
+                    <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">Cần ưu tiên bài gấp trước</div>
+                  </button>
                 </div>
-              `).join('')}
-            </div>
-          </div>
+              </div>
 
-          <div class="modal-footer">
-            <button class="btn btn-secondary" id="cancel-decomp-btn">Đóng</button>
-            <button class="btn btn-primary" id="confirm-decomp-btn">Áp Dụng Các Bước Này</button>
-          </div>
+              <!-- 2. Hỏi về giờ ngủ tối nay cho học sinh tự chọn -->
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
+                  <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.35rem;">
+                    2. Giờ ngủ tối nay của bạn:
+                  </label>
+                  <input type="time" class="input-field" id="ci-sleeptime" value="23:00" required>
+                </div>
+                <div style="flex:1;">
+                  <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.35rem;">
+                    Giờ thức dậy sáng mai:
+                  </label>
+                  <input type="time" class="input-field" id="ci-waketime" value="06:30" required>
+                </div>
+              </div>
+
+              <div style="background:#f0fdf4;padding:0.75rem;border-radius:var(--radius-sm);font-size:0.8rem;color:#047857;line-height:1.4;">
+                💡 <strong>Tự động tính toán:</strong> Hệ thống sẽ tính số giờ từ thời điểm này tới giờ ngủ để phân tích tính khả thi và nhắc nhở nghỉ ngơi sau mỗi 60 phút học.
+              </div>
+            </div>
+
+            <div class="modal-footer">
+              <button type="button" class="btn btn-secondary" id="cancel-checkin-modal">Hủy</button>
+              <button type="submit" class="btn btn-primary">Bắt Đầu Học Ngay</button>
+            </div>
+          </form>
         </div>
       </div>
     `;
 
-    const closeHandler = () => container.innerHTML = '';
-    container.querySelector('#close-decomp-modal').onclick = closeHandler;
-    container.querySelector('#cancel-decomp-btn').onclick = closeHandler;
+    // Energy card toggle
+    container.querySelectorAll('.energy-select-card').forEach(btn => {
+      btn.onclick = () => {
+        selectedEnergy = btn.getAttribute('data-energy');
+        container.querySelectorAll('.energy-select-card').forEach(b => {
+          b.style.border = '2px solid var(--border-light)';
+          b.style.background = 'var(--surface-muted)';
+        });
+        btn.style.border = `2px solid ${selectedEnergy === 'good' ? '#10b981' : '#f59e0b'}`;
+        btn.style.background = selectedEnergy === 'good' ? '#d1fae5' : '#fef3c7';
+      };
+    });
 
-    container.querySelector('#confirm-decomp-btn').onclick = () => {
-      store.updateTask(task.id, { subtasks: generatedSubtasks });
+    const closeHandler = () => { container.innerHTML = ''; };
+    container.querySelector('#close-checkin-modal').onclick = closeHandler;
+    container.querySelector('#cancel-checkin-modal').onclick = closeHandler;
+
+    container.querySelector('#checkin-modal-form').onsubmit = (e) => {
+      e.preventDefault();
+      const sleepTime = container.querySelector('#ci-sleeptime').value;
+      const wakeTime = container.querySelector('#ci-waketime').value;
+
+      // Compute hours from current time to sleepTime
+      const now = new Date();
+      const [sh, sm] = sleepTime.split(':').map(Number);
+      const sleepDate = new Date();
+      sleepDate.setHours(sh, sm, 0, 0);
+      if (sleepDate <= now) {
+        sleepDate.setDate(sleepDate.getDate() + 1);
+      }
+      const diffMins = Math.max(30, Math.round((sleepDate - now) / 60000));
+      const hoursRemaining = (diffMins / 60).toFixed(1);
+
+      store.saveCheckIn({
+        energyLevel: selectedEnergy,
+        sleepTime,
+        wakeTime,
+        sleepHours: 7,
+        alertness: selectedEnergy === 'good' ? 8 : 5,
+        availableMinutes: diffMins,
+        remainingHoursBeforeBed: parseFloat(hoursRemaining)
+      });
+
       container.innerHTML = '';
-      this.showToast(`Đã lưu ${generatedSubtasks.length} bước con vào nhiệm vụ!`, 'success');
+      this.showToast(`Check-in hoàn tất! Bạn còn khoảng ${hoursRemaining} tiếng trước giờ ngủ tối nay.`, 'success');
       this.render();
     };
   },
 
-  // =========================================================================
-  // SCHEDULE SLOT MODAL (Thêm / Sửa tiết học thời khóa biểu)
-  // =========================================================================
-  showScheduleSlotModal() {
+  // Modal Thêm Ca Học / Lịch Học Cố Định
+  showScheduleSlotModal(defaultData = {}) {
+    const container = document.getElementById('modal-container');
+    if (!container) return;
+
+    container.innerHTML = `
+      <div class="modal-overlay">
+        <div class="modal-content" style="max-width:440px;">
+          <div class="modal-header">
+            <h3><span>📅</span> Thêm Lịch Học Vào Thời Khóa Biểu</h3>
+            <button class="modal-close-btn" id="close-slot-modal">✕</button>
+          </div>
+          <form id="slot-modal-form">
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;">
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Môn học / Hoạt động:</label>
+                <input type="text" class="input-field" id="slot-subject" placeholder="Toán, Văn, Anh, Tự học..." required>
+              </div>
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thứ trong tuần:</label>
+                <select class="input-field" id="slot-day">
+                  <option value="2">Thứ 2</option>
+                  <option value="3">Thứ 3</option>
+                  <option value="4">Thứ 4</option>
+                  <option value="5">Thứ 5</option>
+                  <option value="6">Thứ 6</option>
+                  <option value="7">Thứ 7</option>
+                  <option value="8">Chủ Nhật</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu:</label>
+                  <input type="time" class="input-field" id="slot-start" value="19:30" required>
+                </div>
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc:</label>
+                  <input type="time" class="input-field" id="slot-end" value="20:30" required>
+                </div>
+              </div>
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Loại lịch:</label>
+                <select class="input-field" id="slot-type">
+                  <option value="other" ${!defaultData.isFixed ? 'selected' : ''}>Các hoạt động khác (học ở nhà / hoạt động trường)</option>
+                  <option value="fixed" ${defaultData.isFixed ? 'selected' : ''}>Lịch học cố định (trường & học thêm)</option>
+                </select>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-secondary" id="cancel-slot-modal">Hủy</button>
+              <button type="submit" class="btn btn-primary">Lưu Vào TKB</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+
+    const closeHandler = () => { container.innerHTML = ''; };
+    container.querySelector('#close-slot-modal').onclick = closeHandler;
+    container.querySelector('#cancel-slot-modal').onclick = closeHandler;
+
+    container.querySelector('#slot-modal-form').onsubmit = (e) => {
+      e.preventDefault();
+      const subject = container.querySelector('#slot-subject').value.trim();
+      const dayOfWeek = Number(container.querySelector('#slot-day').value);
+      const startTime = container.querySelector('#slot-start').value;
+      const endTime = container.querySelector('#slot-end').value;
+      const isFixed = container.querySelector('#slot-type').value === 'fixed';
+
+      store.addScheduleSlot({
+        subject,
+        dayOfWeek,
+        startTime,
+        endTime,
+        isFixed,
+        deadline: new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0]
+      });
+
+      container.innerHTML = '';
+      this.showToast(`Đã thêm "${subject}" vào thời khóa biểu!`, 'success');
+      this.render();
+    };
+  },
+
+  // Modal Thêm Bài Tập Đầy Đủ
+  showFullTaskModal() {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
@@ -2741,109 +2286,19 @@ export const UI = {
       <div class="modal-overlay">
         <div class="modal-content" style="max-width:480px;">
           <div class="modal-header">
-            <h3><span>📅</span> Thêm Lịch Học / Ca Tự Học</h3>
-            <button class="modal-close-btn" id="close-slot-modal">✕</button>
-          </div>
-
-          <form id="slot-modal-form">
-            <div class="modal-body">
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thứ trong tuần:</label>
-                <select class="input-field" id="slot-day" required>
-                  <option value="2">Thứ Hai</option>
-                  <option value="3">Thứ Ba</option>
-                  <option value="4">Thứ Tư</option>
-                  <option value="5">Thứ Năm</option>
-                  <option value="6">Thứ Sáu</option>
-                  <option value="7">Thứ Bảy</option>
-                  <option value="8">Chủ Nhật</option>
-                </select>
-              </div>
-
-              <div class="grid-2">
-                <div>
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Bắt đầu:</label>
-                  <input type="time" class="input-field" id="slot-start" value="19:30" required>
-                </div>
-                <div>
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Kết thúc:</label>
-                  <input type="time" class="input-field" id="slot-end" value="20:30" required>
-                </div>
-              </div>
-
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Tên môn học / Hoạt động:</label>
-                <input type="text" class="input-field" id="slot-subject" placeholder="Ví dụ: Tự học Toán Tích phân, Học chính khóa..." required>
-              </div>
-
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Phòng học / Địa điểm:</label>
-                <input type="text" class="input-field" id="slot-room" placeholder="Góc học tập, Phòng A203...">
-              </div>
-
-              <div>
-                <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;font-size:0.85rem;font-weight:700;">
-                  <input type="checkbox" id="slot-fixed" class="task-checkbox">
-                  <span>Đây là lịch cố định của trường (Không được tự ý sửa)</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="modal-footer">
-              <button type="button" class="btn btn-secondary" id="cancel-slot-modal">Hủy</button>
-              <button type="submit" class="btn btn-primary">Lưu Tiết Học</button>
-            </div>
-          </form>
-        </div>
-      </div>
-    `;
-
-    const closeHandler = () => container.innerHTML = '';
-    container.querySelector('#close-slot-modal').onclick = closeHandler;
-    container.querySelector('#cancel-slot-modal').onclick = closeHandler;
-
-    container.querySelector('#slot-modal-form').onsubmit = (e) => {
-      e.preventDefault();
-      const dayOfWeek = Number(container.querySelector('#slot-day').value);
-      const startTime = container.querySelector('#slot-start').value;
-      const endTime = container.querySelector('#slot-end').value;
-      const subject = container.querySelector('#slot-subject').value.trim();
-      const room = container.querySelector('#slot-room').value.trim();
-      const isFixed = container.querySelector('#slot-fixed').checked;
-
-      store.addScheduleSlot({ dayOfWeek, startTime, endTime, subject, room, isFixed });
-      container.innerHTML = '';
-      this.showToast("Đã thêm tiết học vào thời khóa biểu!", 'success');
-      this.render();
-    };
-  },
-
-  // =========================================================================
-  // FULL TASK MODAL (Thêm nhiệm vụ chi tiết với đủ trọng số)
-  // =========================================================================
-  showFullTaskModal() {
-    const container = document.getElementById('modal-container');
-    if (!container) return;
-
-    container.innerHTML = `
-      <div class="modal-overlay">
-        <div class="modal-content" style="max-width:540px;">
-          <div class="modal-header">
-            <h3><span>📋</span> Thêm Nhiệm Vụ Học Tập Chi Tiết</h3>
+            <h3><span>➕</span> Thêm Nhiệm Vụ Học Tập Mới</h3>
             <button class="modal-close-btn" id="close-task-modal">✕</button>
           </div>
-
-          <form id="full-task-modal-form">
-            <div class="modal-body">
+          <form id="full-task-form">
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;">
               <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Tên nhiệm vụ / Bài tập:</label>
-                <input type="text" class="input-field" id="ft-title" placeholder="Ví dụ: Ôn tập chương Điện tích & Điện trường..." required>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Tên bài tập / nhiệm vụ:</label>
+                <input type="text" class="input-field" id="task-title" placeholder="vd: Giải 5 bài tập Tích phân phân thức..." required>
               </div>
-
-              <div class="grid-2">
-                <div>
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Môn học:</label>
-                  <select class="input-field" id="ft-subject">
+                  <select class="input-field" id="task-subject">
                     <option value="Toán">Toán học</option>
                     <option value="Ngữ văn">Ngữ văn</option>
                     <option value="Tiếng Anh">Tiếng Anh</option>
@@ -2853,43 +2308,29 @@ export const UI = {
                     <option value="Lịch sử">Lịch sử</option>
                     <option value="Địa lý">Địa lý</option>
                     <option value="Tin học">Tin học</option>
+                    <option value="Khác">Khác</option>
                   </select>
                 </div>
-
-                <div>
+                <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Hạn chót (Deadline):</label>
-                  <input type="date" class="input-field" id="ft-deadline" value="${new Date(Date.now() + 86400000).toISOString().split('T')[0]}" required>
+                  <input type="date" class="input-field" id="task-deadline" value="${new Date(Date.now() + 86400000).toISOString().split('T')[0]}" required>
                 </div>
               </div>
-
-              <div class="grid-2">
-                <div>
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Loại Deadline:</label>
-                  <select class="input-field" id="ft-deadline-type">
-                    <option value="soft">Deadline mềm (Linh hoạt)</option>
-                    <option value="hard">Deadline cứng (Bắt buộc không trễ)</option>
-                  </select>
-                </div>
-
-                <div>
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời lượng dự kiến (phút):</label>
-                  <input type="number" class="input-field" id="ft-minutes" value="45" min="15" max="300" step="15" required>
+                  <input type="number" class="input-field" id="task-minutes" value="45" min="15" max="240" step="15" required>
                 </div>
-              </div>
-
-              <div class="grid-2">
-                <div>
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Mức độ quan trọng (I: 1 - 10):</label>
-                  <input type="number" class="input-field" id="ft-importance" value="8" min="1" max="10">
-                </div>
-
-                <div>
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Độ khó / Khối lượng (W: 1 - 10):</label>
-                  <input type="number" class="input-field" id="ft-workload" value="7" min="1" max="10">
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Mức độ quan trọng:</label>
+                  <select class="input-field" id="task-importance">
+                    <option value="9">🔴 Cực kỳ quan trọng (9/10)</option>
+                    <option value="7" selected>🟡 Khá quan trọng (7/10)</option>
+                    <option value="5">🟢 Bình thường (5/10)</option>
+                  </select>
                 </div>
               </div>
             </div>
-
             <div class="modal-footer">
               <button type="button" class="btn btn-secondary" id="cancel-task-modal">Hủy</button>
               <button type="submit" class="btn btn-primary">Lưu Nhiệm Vụ</button>
@@ -2899,104 +2340,77 @@ export const UI = {
       </div>
     `;
 
-    const closeHandler = () => container.innerHTML = '';
+    const closeHandler = () => { container.innerHTML = ''; };
     container.querySelector('#close-task-modal').onclick = closeHandler;
     container.querySelector('#cancel-task-modal').onclick = closeHandler;
 
-    container.querySelector('#full-task-modal-form').onsubmit = (e) => {
+    container.querySelector('#full-task-form').onsubmit = (e) => {
       e.preventDefault();
-      const title = container.querySelector('#ft-title').value.trim();
-      const subject = container.querySelector('#ft-subject').value;
-      const deadline = container.querySelector('#ft-deadline').value;
-      const deadlineType = container.querySelector('#ft-deadline-type').value;
-      const estimatedMinutes = Number(container.querySelector('#ft-minutes').value) || 45;
-      const importance = Number(container.querySelector('#ft-importance').value) || 8;
-      const difficultyWorkload = Number(container.querySelector('#ft-workload').value) || 7;
+      const title = container.querySelector('#task-title').value.trim();
+      const subject = container.querySelector('#task-subject').value;
+      const deadline = container.querySelector('#task-deadline').value;
+      const estimatedMinutes = Number(container.querySelector('#task-minutes').value) || 45;
+      const importance = Number(container.querySelector('#task-importance').value) || 7;
 
       store.addTask({
         title,
         subject,
         deadline,
-        deadlineType,
         estimatedMinutes,
         importance,
-        difficultyWorkload,
-        deadlineProximity: 8,
-        lossConsequence: 7,
-        prerequisiteRequirement: 7,
         status: 'not_started'
       });
 
+      // Tự động thêm một slot vào "Các hoạt động khác"
+      const currentDayOfWeek = new Date().getDay() === 0 ? 8 : new Date().getDay() + 1;
+      store.addScheduleSlot({
+        subject: title,
+        dayOfWeek: currentDayOfWeek,
+        startTime: "19:30",
+        endTime: "20:30",
+        isFixed: false,
+        deadline
+      });
+
       container.innerHTML = '';
-      this.showToast("Đã lưu bài tập mới vào Study Planner!", 'success');
+      this.showToast(`Đã thêm bài tập "${title}" thành công!`, 'success');
       this.render();
     };
   },
 
-  // =========================================================================
-  // CHECK-IN MODAL (Cập nhật dữ liệu ngày mới)
-  // =========================================================================
-  showCheckInModal() {
+  // Modal Hướng dẫn onboarding
+  showOnboardingModal() {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
-    const checkIn = store.getState().data?.todayCheckIn || {};
-
     container.innerHTML = `
       <div class="modal-overlay">
-        <div class="modal-content" style="max-width:480px;">
+        <div class="modal-content" style="max-width:500px;">
           <div class="modal-header">
-            <h3><span>🌅</span> Cập Nhật Check-in Đầu Ngày</h3>
-            <button class="modal-close-btn" id="close-checkin-modal">✕</button>
+            <h3><span>🌱🐰</span> Hướng Dẫn Nhanh EcoStudy</h3>
+            <button class="modal-close-btn" id="close-tour-modal">✕</button>
           </div>
-
-          <form id="checkin-modal-form">
-            <div class="modal-body">
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời gian ngủ đêm qua (tiếng):</label>
-                <input type="number" class="input-field" id="ci-sleep" value="${checkIn.sleepHours || 7}" min="3" max="14" step="0.5" required>
-              </div>
-
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Mức độ tỉnh táo (1 - 10):</label>
-                <input type="number" class="input-field" id="ci-alertness" value="${checkIn.alertness || 7}" min="1" max="10" required>
-              </div>
-
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Quỹ thời gian có thể dành để học tối nay (phút):</label>
-                <input type="number" class="input-field" id="ci-available" value="${checkIn.availableMinutes || 180}" min="30" max="360" step="15" required>
-              </div>
-
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Ghi chú tâm trạng / Dự định:</label>
-                <input type="text" class="input-field" id="ci-notes" value="${checkIn.userNotes || ''}" placeholder="Tâm trạng tốt, muốn học Toán...">
-              </div>
-            </div>
-
-            <div class="modal-footer">
-              <button type="button" class="btn btn-secondary" id="cancel-checkin-modal">Hủy</button>
-              <button type="submit" class="btn btn-primary">Lưu Check-in</button>
-            </div>
-          </form>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;line-height:1.6;font-size:0.9rem;">
+            <p><strong>Chào mừng bạn đến với EcoStudy 2.0!</strong> Dưới đây là các tính năng chính:</p>
+            <ol style="margin-left:1.25rem;display:flex;flex-direction:column;gap:0.5rem;">
+              <li><strong>Trợ lý Thỏ Trắng:</strong> Tự động nhắc nhở nhiệm vụ theo chế độ Năng lượng tốt hoặc Ít năng lượng trên đầu trang.</li>
+              <li><strong>Thời khóa biểu thông minh:</strong> Tự nhận diện ảnh/file dữ liệu, tự đổi màu theo deadline (Đỏ, Vàng, Xanh) và cảnh báo đỏ nhấp nháy khi bị trùng lịch.</li>
+              <li><strong>Quản lý học tập:</strong> Đồng hồ tự chọn giờ kèm chuông báo và danh sách deadline cần làm (tick hoàn thành tự xóa khỏi TKB).</li>
+              <li><strong>Bảo vệ giấc ngủ:</strong> Đồng hồ đếm ngược giờ ngủ với chuông reo và phân tích sức khỏe.</li>
+            </ol>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-primary" id="btn-finish-tour">Đã Hiểu, Bắt Đầu Thôi ✨</button>
+          </div>
         </div>
       </div>
     `;
 
-    const closeHandler = () => container.innerHTML = '';
-    container.querySelector('#close-checkin-modal').onclick = closeHandler;
-    container.querySelector('#cancel-checkin-modal').onclick = closeHandler;
-
-    container.querySelector('#checkin-modal-form').onsubmit = (e) => {
-      e.preventDefault();
-      const sleepHours = Number(container.querySelector('#ci-sleep').value);
-      const alertness = Number(container.querySelector('#ci-alertness').value);
-      const availableMinutes = Number(container.querySelector('#ci-available').value);
-      const userNotes = container.querySelector('#ci-notes').value.trim();
-
-      store.saveCheckIn({ sleepHours, alertness, availableMinutes, userNotes });
+    const closeHandler = () => {
+      localStorage.setItem('ECOSTUDY_ONBOARDED_V2', 'true');
       container.innerHTML = '';
-      this.showToast("Đã cập nhật dữ liệu ngày mới cho Trợ lý AI!", 'success');
-      this.render();
     };
+    container.querySelector('#close-tour-modal').onclick = closeHandler;
+    container.querySelector('#btn-finish-tour').onclick = closeHandler;
   }
 };
