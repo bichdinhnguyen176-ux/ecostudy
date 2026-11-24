@@ -4,177 +4,35 @@
  * reactive state subscriptions, timetable schedules, tasks, notifications, and settings.
  */
 
+import { getSupabase } from './supabaseClient.js';
+
 const ACCOUNTS_STORAGE_KEY = "ECOSTUDY_ACCOUNTS_V2";
 const SESSION_KEY = "ECOSTUDY_CURRENT_USER_V2";
 const DATA_PREFIX = "ECOSTUDY_USER_DATA_V2_";
 
-// Default initial tasks for demo/new student account
-const getDefaultInitialTasks = () => [
-  {
-    id: "task-1",
-    title: "Giải đề Toán: Ứng dụng Tích phân tính diện tích hình phẳng",
-    subject: "Toán",
-    deadline: new Date(Date.now() + 86400000).toISOString().split('T')[0], // Ngày mai
-    deadlineType: "hard", // 'hard' | 'soft'
-    importance: 9,
-    difficultyWorkload: 8,
-    deadlineProximity: 9,
-    lossConsequence: 8,
-    prerequisiteRequirement: 9,
-    estimatedMinutes: 60,
-    actualMinutes: null,
-    status: "in_progress", // 'not_started' | 'scheduled' | 'in_progress' | 'completed' | 'partially_completed' | 'overdue' | 'needs_support'
-    subtasks: [
-      { id: "sub-1-1", title: "Ôn lại 3 công thức tính tích phân giới hạn bởi 2 đường cong", duration: 15, goal: "Nhớ công thức", criteria: "Viết đúng công thức chuẩn", completed: true },
-      { id: "sub-1-2", title: "Giải 5 bài cơ bản tìm hoành độ giao điểm", duration: 25, goal: "Rèn phản xạ giải phương trình", criteria: "Đúng 5/5 bài", completed: true },
-      { id: "sub-1-3", title: "Giải 2 bài toán thực tế có đồ thị hàm bậc ba", duration: 20, goal: "Vận dụng nâng cao", criteria: "Lập đúng biểu thức diện tích", completed: false }
-    ],
-    knowledgeGaps: ["Dạng toán đồ thị có 2 phần diện tích đối xứng"],
-    rescheduleCount: 0,
-    timeSlot: "19:30 - 20:30",
-    notes: "Bài kiểm tra 1 tiết sắp tới chiếm 20% điểm số học kỳ."
-  },
-  {
-    id: "task-2",
-    title: "Tiếng Anh: Luyện 2 bài Reading Comprehension chủ đề Môi trường",
-    subject: "Tiếng Anh",
-    deadline: new Date(Date.now() + 172800000).toISOString().split('T')[0], // Ngày mốt
-    deadlineType: "soft",
-    importance: 7,
-    difficultyWorkload: 6,
-    deadlineProximity: 6,
-    lossConsequence: 5,
-    prerequisiteRequirement: 6,
-    estimatedMinutes: 45,
-    actualMinutes: null,
-    status: "scheduled",
-    subtasks: [],
-    knowledgeGaps: [],
-    rescheduleCount: 0,
-    timeSlot: "20:45 - 21:30",
-    notes: "Tập trung gạch chân keywords và tra cứu 8 collocations mới."
-  },
-  {
-    id: "task-3",
-    title: "Vật lý: Bài tập Định luật Cu-lông & Cường độ điện trường",
-    subject: "Vật lý",
-    deadline: new Date(Date.now() - 86400000).toISOString().split('T')[0], // Hôm qua (Quá hạn)
-    deadlineType: "hard",
-    importance: 8,
-    difficultyWorkload: 8,
-    deadlineProximity: 10,
-    lossConsequence: 8,
-    prerequisiteRequirement: 8,
-    estimatedMinutes: 45,
-    actualMinutes: null,
-    status: "overdue", // Tồn đọng quá hạn
-    subtasks: [],
-    knowledgeGaps: ["Vectơ cường độ điện trường tổng hợp khi các điện tích thẳng hàng"],
-    rescheduleCount: 1,
-    timeSlot: "Chờ sắp xếp lại",
-    notes: "Chưa hoàn thành do tối qua bị sốt nhẹ, cần sắp xếp lại lịch học vào khoảng trống thích hợp."
-  },
-  {
-    id: "task-4",
-    title: "Ngữ văn: Lập dàn ý bài văn nghị luận xã hội về lối sống xanh",
-    subject: "Ngữ văn",
-    deadline: new Date(Date.now() + 259200000).toISOString().split('T')[0],
-    deadlineType: "soft",
-    importance: 6,
-    difficultyWorkload: 5,
-    deadlineProximity: 4,
-    lossConsequence: 4,
-    prerequisiteRequirement: 5,
-    estimatedMinutes: 40,
-    actualMinutes: null,
-    status: "not_started",
-    subtasks: [],
-    knowledgeGaps: [],
-    rescheduleCount: 0,
-    timeSlot: "Chưa xếp lịch",
-    notes: "Sưu tầm 2 dẫn chứng thời sự tiêu biểu."
-  },
-  {
-    id: "task-5",
-    title: "Hóa học: Viết cơ chế phản ứng Thủy phân Este trong môi trường Kiềm",
-    subject: "Hóa học",
-    deadline: new Date(Date.now() - 172800000).toISOString().split('T')[0],
-    deadlineType: "soft",
-    importance: 7,
-    difficultyWorkload: 5,
-    deadlineProximity: 2,
-    lossConsequence: 4,
-    prerequisiteRequirement: 7,
-    estimatedMinutes: 30,
-    actualMinutes: 35,
-    status: "completed",
-    subtasks: [],
-    knowledgeGaps: [],
-    rescheduleCount: 0,
-    timeSlot: "17:00 - 17:35",
-    notes: "Đã hoàn thành và đối chiếu kết quả chuẩn."
-  }
-];
+// Initial tasks for new student account (empty by default - web trắng cho người mới)
+const getDefaultInitialTasks = () => [];
 
-// Default initial timetable slots (Thứ 2 = 2, ..., Chủ Nhật = 8 hoặc 1..7)
-// Sử dụng chuẩn: 2: Thứ 2, 3: Thứ 3, ..., 7: Thứ 7, 8: Chủ Nhật
-const getDefaultInitialTimetable = () => [
-  { id: "slot-1", dayOfWeek: 2, startTime: "07:00", endTime: "11:30", subject: "Lịch học chính khóa sáng", room: "Lớp 12A1", isFixed: true, notes: "Toán, Văn, Anh, GDCD" },
-  { id: "slot-2", dayOfWeek: 2, startTime: "14:00", endTime: "16:30", subject: "Bồi dưỡng Toán chuyên đề", room: "Phòng A203", isFixed: true, notes: "Chuyên đề tích phân nâng cao" },
-  { id: "slot-3", dayOfWeek: 2, startTime: "19:30", endTime: "20:30", subject: "Tự học: Giải đề Toán Tích phân", room: "Góc học tập", isFixed: false, linkedTaskId: "task-1", notes: "Theo kế hoạch EcoStudy" },
-  { id: "slot-4", dayOfWeek: 2, startTime: "20:45", endTime: "21:30", subject: "Tự học: Tiếng Anh Reading", room: "Góc học tập", isFixed: false, linkedTaskId: "task-2", notes: "Luyện đọc hiểu 2 bài" },
-  
-  { id: "slot-5", dayOfWeek: 3, startTime: "07:00", endTime: "11:30", subject: "Lịch học chính khóa sáng", room: "Lớp 12A1", isFixed: true, notes: "Lý, Hóa, Sinh, Tin" },
-  { id: "slot-6", dayOfWeek: 3, startTime: "15:00", endTime: "17:00", subject: "Học thêm Vật lý", room: "Trung tâm", isFixed: true, notes: "Điện trường và dòng điện không đổi" },
-  { id: "slot-7", dayOfWeek: 3, startTime: "19:30", endTime: "21:00", subject: "Tự học: Ôn tập Lý & Ngữ văn", room: "Góc học tập", isFixed: false, notes: "Bù bài tồn đọng" },
+// Default initial timetable slots (empty by default)
+const getDefaultInitialTimetable = () => [];
 
-  { id: "slot-8", dayOfWeek: 4, startTime: "07:00", endTime: "11:30", subject: "Lịch học chính khóa sáng", room: "Lớp 12A1", isFixed: true, notes: "Toán, Văn, Anh, Sử" },
-  { id: "slot-9", dayOfWeek: 4, startTime: "19:30", endTime: "21:30", subject: "Tự học & Làm bài tập tuần", room: "Góc học tập", isFixed: false, notes: "Khung giờ trống linh hoạt" },
-
-  { id: "slot-10", dayOfWeek: 5, startTime: "07:00", endTime: "11:30", subject: "Lịch học chính khóa sáng", room: "Lớp 12A1", isFixed: true, notes: "Lý, Hóa, Địa, Thể dục" },
-  { id: "slot-11", dayOfWeek: 5, startTime: "14:30", endTime: "16:30", subject: "CLB Khoa học & STEM", room: "Hội trường", isFixed: true, notes: "Hoạt động ngoại khóa" },
-
-  { id: "slot-12", dayOfWeek: 6, startTime: "07:00", endTime: "11:30", subject: "Lịch học chính khóa sáng", room: "Lớp 12A1", isFixed: true, notes: "Toán, Văn, Anh, Sinh hoạt" },
-  { id: "slot-13", dayOfWeek: 6, startTime: "19:00", endTime: "20:30", subject: "Ôn tập tổng hợp cuối tuần", room: "Góc học tập", isFixed: false, notes: "Giải đề thử" },
-
-  { id: "slot-14", dayOfWeek: 7, startTime: "08:30", endTime: "10:30", subject: "Tự học sáng thứ 7", room: "Thư viện", isFixed: false, notes: "Đọc sách tham khảo" },
-  { id: "slot-15", dayOfWeek: 8, startTime: "09:00", endTime: "11:00", subject: "Nghỉ ngơi & Thể thao Chủ Nhật", room: "Công viên", isFixed: true, notes: "Tái tạo năng lượng" }
-];
-
-// Default initial notifications
+// Default initial notifications (empty/welcome notification)
 const getDefaultInitialNotifications = () => [
   {
-    id: "notif-1",
-    type: "deadline_alert",
-    title: "Cảnh báo Deadline: Toán Tích phân",
-    message: "Bài tập Toán có hạn chót vào ngày mai (23h59). Bạn đã hoàn thành 2/3 bước con.",
-    time: "30 phút trước",
+    id: `notif-${Date.now()}`,
+    type: "system",
+    title: "Chào mừng đến với EcoStudy! 🌱",
+    message: "Hãy bắt đầu bằng việc thêm bài tập và thời khóa biểu của bạn để AI hỗ trợ sắp xếp lịch học tối ưu.",
+    time: "Vừa xong",
     read: false,
     priority: "high"
-  },
-  {
-    id: "notif-2",
-    type: "smart_rest",
-    title: "Nhắc nhở Giờ nghỉ Thông minh",
-    message: "Mục tiêu ngủ hôm nay là 23:00. Vui lòng hoàn thành buổi học trước 22:30 để thư giãn.",
-    time: "2 giờ trước",
-    read: false,
-    priority: "medium"
-  },
-  {
-    id: "notif-3",
-    type: "system",
-    title: "Chào mừng đến với EcoStudy 2.0!",
-    message: "Giao diện đã được nâng cấp theo chuẩn: Learn Smart. Rest Well. Grow Better.",
-    time: "1 ngày trước",
-    read: true,
-    priority: "low"
   }
 ];
 
 class StateStore {
   constructor() {
     this.listeners = [];
+    this.cleanupTestAccount();
     this.accounts = this.loadAccounts();
     this.currentUser = this.loadCurrentSession();
     this.userData = this.loadUserData(this.currentUser?.id);
@@ -183,32 +41,35 @@ class StateStore {
     this.applyThemeToDOM();
   }
 
+  cleanupTestAccount() {
+    try {
+      localStorage.removeItem("ECOSTUDY_USER_DATA_student-minhkhoa");
+      const currentSession = localStorage.getItem(SESSION_KEY);
+      if (currentSession === "student-minhkhoa") {
+        localStorage.removeItem(SESSION_KEY);
+      }
+      const rawAccounts = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
+      if (rawAccounts) {
+        let list = JSON.parse(rawAccounts);
+        list = list.filter(a => a.id !== "student-minhkhoa" && a.email !== "minhkhoa@ecostudy.edu.vn");
+        localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(list));
+      }
+    } catch (e) {}
+  }
+
   // ---------------- AUTHENTICATION & MULTI-USER ----------------
   loadAccounts() {
     try {
       const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        let list = JSON.parse(raw);
+        list = list.filter(a => a.id !== "student-minhkhoa" && a.email !== "minhkhoa@ecostudy.edu.vn");
+        return list;
+      }
     } catch (e) {
       console.warn("Could not load accounts list", e);
     }
-    // Default account
-    const defaultAccount = {
-      id: "student-minhkhoa",
-      name: "Nguyễn Minh Khoa",
-      email: "minhkhoa@ecostudy.edu.vn",
-      phone: "0901234567",
-      password: "123", // demo password
-      grade: "Lớp 12A1",
-      school: "THPT Chuyên Hà Nội - Amsterdam",
-      targetExam: "Kỳ thi Tốt nghiệp THPT & ĐGNL ĐHQG",
-      role: "student",
-      createdAt: new Date().toISOString()
-    };
-    const list = [defaultAccount];
-    try {
-      localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(list));
-    } catch (e) {}
-    return list;
+    return [];
   }
 
   saveAccounts() {
@@ -223,12 +84,15 @@ class StateStore {
     try {
       const raw = localStorage.getItem(SESSION_KEY);
       if (raw) {
+        if (raw === "student-minhkhoa") {
+          localStorage.removeItem(SESSION_KEY);
+          return null;
+        }
         const found = this.accounts.find(a => a.id === raw);
         if (found) return found;
       }
     } catch (e) {}
-    // Fallback to first account
-    return this.accounts[0] || null;
+    return null;
   }
 
   saveCurrentSession(userId) {
@@ -349,35 +213,18 @@ class StateStore {
         smsApiKey: "",
         smtpHost: ""
       },
-      tasks: getDefaultInitialTasks(),
-      timetable: getDefaultInitialTimetable(),
+      tasks: [],
+      timetable: [],
       notifications: getDefaultInitialNotifications(),
-      todayCheckIn: {
-        date: new Date().toISOString().split('T')[0],
-        sleepHours: 7,
-        alertness: 7,
-        stressLevel: 3,
-        availableMinutes: 180,
-        studyStartTime: "19:00",
-        studyEndTime: "22:30",
-        fixedActivities: "Ăn tối & tắm rửa (18h-19h), nghe nhạc (21h30-22h)",
-        userNotes: "Tâm trạng thoải mái, sẵn sàng hoàn thành nhiệm vụ.",
-        completedAt: new Date().toISOString()
-      },
+      todayCheckIn: null, // Chưa check-in -> để web hỏi câu hỏi khi bắt đầu!
       weeklyStats: {
-        completionRate: 85,
-        onTimeRate: 92,
-        totalStudyMinutes: 980,
-        totalBreakMinutes: 195,
-        rescheduledCount: 1,
-        sleepAverageHours: 7.2,
-        subjectBreakdown: {
-          "Toán": 360,
-          "Tiếng Anh": 240,
-          "Vật lý": 210,
-          "Hóa học": 110,
-          "Ngữ văn": 60
-        }
+        completionRate: 0,
+        onTimeRate: 0,
+        totalStudyMinutes: 0,
+        totalBreakMinutes: 0,
+        rescheduledCount: 0,
+        sleepAverageHours: 0,
+        subjectBreakdown: {}
       }
     };
   }
@@ -389,10 +236,29 @@ class StateStore {
       const stored = localStorage.getItem(key);
       if (stored) {
         const parsed = JSON.parse(stored);
-        // Ensure default fields exist
-        if (!parsed.timetable) parsed.timetable = getDefaultInitialTimetable();
-        if (!parsed.notifications) parsed.notifications = getDefaultInitialNotifications();
+        // Ensure fields exist
+        if (!parsed.tasks) parsed.tasks = [];
+        if (!parsed.timetable) parsed.timetable = [];
+        if (!parsed.notifications) parsed.notifications = [];
         if (!parsed.theme) parsed.theme = "light";
+
+        // Clean any old template mock data so user gets a clean slate
+        if (parsed.tasks && parsed.tasks.some(t => t.id === "task-1" && t.title?.includes("Tích phân"))) {
+          parsed.tasks = [];
+          parsed.timetable = [];
+          parsed.todayCheckIn = null;
+          parsed.weeklyStats = {
+            completionRate: 0,
+            onTimeRate: 0,
+            totalStudyMinutes: 0,
+            totalBreakMinutes: 0,
+            rescheduledCount: 0,
+            sleepAverageHours: 0,
+            subjectBreakdown: {}
+          };
+          localStorage.setItem(key, JSON.stringify(parsed));
+        }
+
         return parsed;
       }
     } catch (e) {
@@ -414,6 +280,59 @@ class StateStore {
       console.error("Failed to save user data to localStorage", e);
     }
     this.notify();
+    this.syncToSupabase();
+  }
+
+  async syncToSupabase() {
+    try {
+      const supabase = getSupabase();
+      if (!supabase || !this.currentUser || !this.userData) return;
+
+      // Sync user profile
+      await supabase.from('profiles').upsert({
+        id: this.currentUser.id,
+        name: this.currentUser.name,
+        email: this.currentUser.email,
+        phone: this.currentUser.phone,
+        password: this.currentUser.password,
+        grade: this.currentUser.grade,
+        school: this.currentUser.school,
+        target_exam: this.currentUser.targetExam,
+        role: this.currentUser.role || 'student'
+      });
+
+      // Sync settings
+      await supabase.from('user_settings').upsert({
+        user_id: this.currentUser.id,
+        theme: this.userData.theme || 'light',
+        current_mode: this.userData.currentMode || 'normal',
+        sleep_start: this.userData.settings?.sleepStart || '23:00',
+        sleep_end: this.userData.settings?.sleepEnd || '06:30',
+        break_interval_minutes: this.userData.settings?.breakIntervalMinutes || 45,
+        break_duration_minutes: this.userData.settings?.breakDurationMinutes || 10,
+        enable_smart_rest: this.userData.settings?.enableSmartRest ?? true,
+        study_continuous_minutes: this.userData.studyContinuousMinutes || 0,
+        notify_in_app: this.userData.settings?.notifyInApp ?? true,
+        notify_email: this.userData.settings?.notifyEmail ?? true,
+        notify_sms: this.userData.settings?.notifySMS ?? false
+      });
+
+      // Sync today check-in if exists
+      if (this.userData.todayCheckIn) {
+        await supabase.from('check_ins').upsert({
+          id: `${this.currentUser.id}_${this.userData.todayCheckIn.date}`,
+          user_id: this.currentUser.id,
+          date: this.userData.todayCheckIn.date,
+          sleep_hours: this.userData.todayCheckIn.sleepHours,
+          alertness: this.userData.todayCheckIn.alertness,
+          stress_level: this.userData.todayCheckIn.stressLevel || 3,
+          available_minutes: this.userData.todayCheckIn.availableMinutes,
+          user_notes: this.userData.todayCheckIn.userNotes || ''
+        });
+      }
+    } catch (err) {
+      console.warn("Supabase background sync:", err);
+    }
   }
 
   applyThemeToDOM() {
@@ -485,6 +404,11 @@ class StateStore {
     if (!this.userData) return;
     this.userData.tasks = this.userData.tasks.filter(t => t.id !== taskId);
     this.saveUserData();
+
+    const supabase = getSupabase();
+    if (supabase) {
+      supabase.from('tasks').delete().eq('id', taskId).then();
+    }
   }
 
   // ---------------- TIMETABLE ACTIONS ----------------

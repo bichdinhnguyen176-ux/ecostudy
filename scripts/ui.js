@@ -14,6 +14,7 @@
 
 import { store } from './state.js';
 import { EcoAlgorithms } from './algorithms.js';
+import { getSupabase, setSupabaseAnonKey, getSupabaseAnonKey, SUPABASE_URL } from './supabaseClient.js';
 
 export const UI = {
   activeTab: 'dashboard',
@@ -34,7 +35,7 @@ export const UI = {
     this.bindNavigation();
     this.bindTopbarActions();
     this.bindMobileEvents();
-    
+
     // Subscribe to state changes
     store.subscribe((state) => {
       this.updateTopbarState(state);
@@ -48,6 +49,15 @@ export const UI = {
     // Check first-time user for onboarding tour
     if (!localStorage.getItem('ECOSTUDY_ONBOARDED_V2')) {
       setTimeout(() => this.showOnboardingModal(), 600);
+    }
+
+    // Check if user is logged in but hasn't done today's check-in
+    const state = store.getState();
+    if (state.isLoggedIn) {
+      const todayStr = new Date().toISOString().split('T')[0];
+      if (!state.data?.todayCheckIn || state.data?.todayCheckIn?.date !== todayStr) {
+        setTimeout(() => this.showCheckInModal(), 500);
+      }
     }
   },
 
@@ -123,7 +133,11 @@ export const UI = {
     const profileCard = document.getElementById('sidebar-profile-card');
     if (profileCard) {
       profileCard.addEventListener('click', () => {
-        this.switchTab('settings');
+        if (!store.getState().isLoggedIn) {
+          this.renderAuthModal('login');
+        } else {
+          this.switchTab('settings');
+        }
         this.closeMobileSidebar();
       });
     }
@@ -262,7 +276,15 @@ export const UI = {
 
   updateTopbarState(state) {
     const { currentUser, data } = state;
-    if (!data) return;
+    if (!currentUser || !data) {
+      const avatarEl = document.getElementById('sidebar-avatar');
+      const nameEl = document.getElementById('sidebar-user-name');
+      const gradeEl = document.getElementById('sidebar-user-grade');
+      if (nameEl) nameEl.textContent = 'Chưa đăng nhập';
+      if (avatarEl) avatarEl.textContent = '👤';
+      if (gradeEl) gradeEl.textContent = 'Nhấn để đăng nhập';
+      return;
+    }
 
     // Profile card
     const avatarEl = document.getElementById('sidebar-avatar');
@@ -301,14 +323,18 @@ export const UI = {
 
     // Energy badge
     const energyText = document.getElementById('energy-badge-text');
-    if (energyText && data.todayCheckIn) {
-      const fatigue = EcoAlgorithms.assessFatigueLevel({
-        sleepHours: data.todayCheckIn.sleepHours,
-        alertness: data.todayCheckIn.alertness,
-        stressLevel: data.todayCheckIn.stressLevel,
-        studyContinuousMinutes: data.studyContinuousMinutes || 0
-      });
-      energyText.textContent = fatigue.badge;
+    if (energyText) {
+      if (data.todayCheckIn) {
+        const fatigue = EcoAlgorithms.assessFatigueLevel({
+          sleepHours: data.todayCheckIn.sleepHours,
+          alertness: data.todayCheckIn.alertness,
+          stressLevel: data.todayCheckIn.stressLevel,
+          studyContinuousMinutes: data.studyContinuousMinutes || 0
+        });
+        energyText.textContent = fatigue.badge;
+      } else {
+        energyText.textContent = "⚡ Chưa check-in";
+      }
     }
 
     // Smart Rest text
@@ -370,6 +396,24 @@ export const UI = {
 
     const state = store.getState();
     if (!state.isLoggedIn) {
+      container.innerHTML = `
+        <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:55vh;text-align:center;padding:2rem;">
+          <div style="font-size:3.5rem;margin-bottom:1rem;">🌱</div>
+          <h2 style="font-size:1.5rem;font-weight:800;color:var(--text-main);margin-bottom:0.5rem;">Chào Mừng Bạn Đến Với EcoStudy</h2>
+          <p style="color:var(--text-secondary);max-width:480px;font-size:0.95rem;margin-bottom:1.5rem;">
+            Nền tảng trợ lý học tập AI cá nhân hóa. Vui lòng đăng nhập hoặc tạo tài khoản mới để bắt đầu sử dụng.
+          </p>
+          <div style="display:flex;gap:0.75rem;">
+            <button class="btn btn-primary" id="btn-main-open-login">Đăng Nhập</button>
+            <button class="btn btn-secondary" id="btn-main-open-reg">Đăng Ký Tài Khoản</button>
+          </div>
+        </div>
+      `;
+      const btnLog = container.querySelector('#btn-main-open-login');
+      const btnReg = container.querySelector('#btn-main-open-reg');
+      if (btnLog) btnLog.onclick = () => this.renderAuthModal('login');
+      if (btnReg) btnReg.onclick = () => this.renderAuthModal('register');
+
       this.renderAuthModal();
       return;
     }
@@ -400,18 +444,19 @@ export const UI = {
   // =========================================================================
   renderDashboard(container, state) {
     const { currentUser, data } = state;
-    const checkIn = data.todayCheckIn || {};
+    const checkIn = data.todayCheckIn;
+    const isCheckedInToday = checkIn && checkIn.date === new Date().toISOString().split('T')[0];
     const tasks = data.tasks || [];
     const timetable = data.timetable || [];
 
     // Filter today's tasks & timetable
     const activeTasks = tasks.filter(t => t.status !== 'completed');
     const completedTasks = tasks.filter(t => t.status === 'completed');
-    
+
     // Sort tasks by priority
     const prioritizedTasks = [...activeTasks].map(t => {
       const p = EcoAlgorithms.calculatePriorityScore(t);
-      const risk = EcoAlgorithms.predictDeadlineRisk(t, checkIn.availableMinutes || 180);
+      const risk = EcoAlgorithms.predictDeadlineRisk(t, checkIn?.availableMinutes || 180);
       return { ...t, priorityScore: p.score, pData: p, risk };
     }).sort((a, b) => b.priorityScore - a.priorityScore);
 
@@ -423,7 +468,7 @@ export const UI = {
     // Feasibility analysis
     const feasibility = EcoAlgorithms.assessFeasibility(
       activeTasks,
-      checkIn.availableMinutes || 180,
+      checkIn?.availableMinutes || 180,
       0,
       1,
       data.settings?.sleepStart || "23:00"
@@ -445,16 +490,32 @@ export const UI = {
                   Chào ${currentUser.name}! Mình là Trợ lý AI EcoStudy 🌿
                 </div>
                 <div class="chat-description" id="chatbot-reply-text">
-                  Hôm nay bạn thấy thế nào? Bạn đã có ${checkIn.sleepHours || 7}h ngủ đêm qua và dự kiến dành ${checkIn.availableMinutes || 180} phút để học tối nay.
-                  Hiện có <strong>${activeTasks.length} nhiệm vụ</strong> đang chờ hoàn thành. Bạn muốn tập trung vào bài tập nào trước nhất?
+                  ${!isCheckedInToday ? `
+                    Chào ngày mới! Hãy hoàn thành <strong>Check-in đầu ngày</strong> để AI nắm được thời gian ngủ đêm qua và mức độ tỉnh táo của bạn. AI sẽ dựa vào đó để gợi ý lịch học và bảo vệ giấc ngủ lành mạnh tối nay.
+                  ` : tasks.length === 0 ? `
+                    AI đã ghi nhận thể trạng hôm nay (ngủ ${checkIn.sleepHours}h, mức tỉnh táo ${checkIn.alertness}/10, quỹ thời gian học ${checkIn.availableMinutes} phút).<br>
+                    Hiện tại bạn <strong>chưa có bài tập nào</strong>. Hãy nhập bài tập vào thanh <strong>Nhập Nhiệm Vụ Nhanh</strong> bên dưới để AI bắt đầu tính điểm ưu tiên và sắp xếp lịch nhé!
+                  ` : `
+                    Hôm nay bạn đã có ${checkIn.sleepHours}h ngủ đêm qua và dự kiến dành ${checkIn.availableMinutes} phút để học tối nay.
+                    Hiện có <strong>${activeTasks.length} nhiệm vụ</strong> đang chờ hoàn thành. Bạn muốn tập trung vào bài tập nào trước nhất?
+                  `}
                 </div>
                 
                 <!-- Quick Choices -->
                 <div class="chat-quick-actions">
-                  <button class="quick-choice-btn" data-choice="feeling_good">✨ Năng lượng tràn trề, làm bài khó nhất</button>
-                  <button class="quick-choice-btn" data-choice="feeling_tired">🥱 Hơi thiếu ngủ, học phiên ngắn 25p</button>
-                  <button class="quick-choice-btn" data-choice="review_math">📐 Ưu tiên đề Toán Tích phân</button>
-                  <button class="quick-choice-btn" data-choice="update_checkin">📝 Cập nhật dữ liệu Check-in</button>
+                  ${!isCheckedInToday ? `
+                    <button class="quick-choice-btn" data-choice="start_checkin">🌅 Bắt đầu Check-in ngày mới (Khuyến nghị)</button>
+                    <button class="quick-choice-btn" data-choice="quick_good">⚡ Tỉnh táo (Ngủ 7h, học 180p)</button>
+                    <button class="quick-choice-btn" data-choice="quick_tired">🥱 Hơi mệt (Ngủ 5.5h, học 90p)</button>
+                  ` : tasks.length === 0 ? `
+                    <button class="quick-choice-btn" data-choice="focus_add_task">⚡ Nhập bài tập đầu tiên</button>
+                    <button class="quick-choice-btn" data-choice="goto_timetable">📅 Cài đặt Thời khóa biểu</button>
+                    <button class="quick-choice-btn" data-choice="update_checkin">📝 Cập nhật lại Check-in</button>
+                  ` : `
+                    <button class="quick-choice-btn" data-choice="feeling_good">✨ Năng lượng cao, làm bài khó nhất</button>
+                    <button class="quick-choice-btn" data-choice="feeling_tired">🥱 Hơi thiếu ngủ, học phiên ngắn 25p</button>
+                    <button class="quick-choice-btn" data-choice="update_checkin">📝 Cập nhật dữ liệu Check-in</button>
+                  `}
                 </div>
 
                 <!-- Chat Input Box -->
@@ -516,14 +577,14 @@ export const UI = {
               </div>
 
               ${prioritizedTasks.length === 0 ? `
-                <div style="text-align:center;padding:2rem;color:var(--text-muted);">
-                  <div style="font-size:2.5rem;margin-bottom:0.5rem;">🎉</div>
-                  <h4>Tuyệt vời! Không còn bài tập tồn đọng</h4>
-                  <p style="font-size:0.85rem;">Bạn đã hoàn thành mọi mục tiêu học tập hôm nay. Hãy thư giãn và ngủ sớm nhé!</p>
+                <div style="text-align:center;padding:2.5rem 1rem;color:var(--text-muted);">
+                  <div style="font-size:2.5rem;margin-bottom:0.5rem;">📝</div>
+                  <h4 style="color:var(--text-main);">Chưa có nhiệm vụ học tập nào</h4>
+                  <p style="font-size:0.85rem;margin-top:0.35rem;">Hãy nhập bài tập vào thanh <strong>"Nhập Nhiệm Vụ Nhanh"</strong> phía trên để AI tính điểm ưu tiên và sắp xếp lịch học cho bạn!</p>
                 </div>
               ` : `
                 <div class="task-list">
-                  ${prioritizedTasks.slice(0, 4).map(task => `
+                  ${prioritizedTasks.slice(0, 5).map(task => `
                     <div class="task-item-card" data-task-id="${task.id}">
                       <div class="task-main-row">
                         <div class="task-title-group">
@@ -542,9 +603,14 @@ export const UI = {
                             </div>
                           </div>
                         </div>
-                        <div style="text-align:right;">
-                          <div style="font-size:1.15rem;font-weight:800;color:var(--primary-600);">${task.priorityScore}</div>
-                          <div style="font-size:0.7rem;color:var(--text-muted);">Điểm P</div>
+                        <div style="display:flex;align-items:center;gap:0.75rem;">
+                          <div style="text-align:right;">
+                            <div style="font-size:1.15rem;font-weight:800;color:var(--primary-600);">${task.priorityScore}</div>
+                            <div style="font-size:0.7rem;color:var(--text-muted);">Điểm P</div>
+                          </div>
+                          <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" title="Xóa nhiệm vụ" style="color:var(--color-alert);border:none;padding:0.35rem 0.6rem;cursor:pointer;border-radius:var(--radius-sm);background:rgba(239,68,68,0.1);display:inline-flex;align-items:center;gap:0.25rem;">
+                            <span>🗑️</span><span>Xóa</span>
+                          </button>
                         </div>
                       </div>
 
@@ -570,15 +636,15 @@ export const UI = {
                   <h3><span>⚖️</span> Đánh Giá Tính Khả Thi Tối Nay (${feasibility.loadPercentage}% Tải)</h3>
                   <p>Tổng thời gian cần: <strong>${feasibility.totalNeededMinutes} phút</strong> (Gồm ${feasibility.totalTaskMinutes}p học + ${feasibility.totalBreakMinutes}p nghỉ) vs Khả dụng: <strong>${feasibility.availableMinutes} phút</strong></p>
                 </div>
-                <span class="badge ${feasibility.isFeasible ? 'badge-success' : 'badge-alert'}">
-                  ${feasibility.isFeasible ? 'Kế hoạch an toàn ✅' : 'Cảnh báo quá tải ⚠️'}
+                <span class="badge ${activeTasks.length === 0 ? 'badge-info' : feasibility.isFeasible ? 'badge-success' : 'badge-alert'}">
+                  ${activeTasks.length === 0 ? 'Chờ thêm bài tập 📝' : feasibility.isFeasible ? 'Kế hoạch an toàn ✅' : 'Cảnh báo quá tải ⚠️'}
                 </span>
               </div>
               <div style="background:var(--surface-muted);height:10px;border-radius:5px;overflow:hidden;margin-bottom:0.85rem;">
                 <div style="background:${feasibility.loadPercentage > 100 ? 'var(--color-alert)' : 'var(--primary-500)'};width:${Math.min(100, feasibility.loadPercentage)}%;height:100%;transition:width 0.5s;"></div>
               </div>
               <ul class="ai-bullet-list">
-                ${feasibility.recommendations.map(r => `<li>${r}</li>`).join('')}
+                ${activeTasks.length === 0 ? '<li>Chưa có bài tập nào cần hoàn thành. Hãy nhập bài tập phía trên để AI tính toán tổng thời gian học và đánh giá nguy cơ quá tải!</li>' : feasibility.recommendations.map(r => `<li>${r}</li>`).join('')}
               </ul>
             </div>
 
@@ -599,7 +665,10 @@ export const UI = {
               
               <div style="display:flex;flex-direction:column;gap:0.65rem;">
                 ${todaySlots.length === 0 ? `
-                  <p style="font-size:0.85rem;color:var(--text-muted);text-align:center;padding:1rem;">Hôm nay không có tiết học cố định nào.</p>
+                  <div style="text-align:center;padding:1.5rem 0.5rem;color:var(--text-muted);font-size:0.85rem;">
+                    <p>Chưa có lịch học cố định hôm nay trong TKB.</p>
+                    <button class="btn btn-outline btn-sm" id="btn-goto-timetable" style="margin-top:0.6rem;">📅 Thêm Thời Khóa Biểu</button>
+                  </div>
                 ` : todaySlots.map(slot => `
                   <div class="slot-card ${slot.isFixed ? 'fixed-class' : ''}">
                     <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -701,23 +770,63 @@ export const UI = {
       });
     });
 
+    // Delete Task Button on Dashboard
+    container.querySelectorAll('.delete-task-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const taskId = btn.getAttribute('data-task-id');
+        if (confirm("Bạn có chắc chắn muốn xóa nhiệm vụ này không?")) {
+          store.deleteTask(taskId);
+          this.showToast("Đã xóa nhiệm vụ thành công.", 'info');
+        }
+      });
+    });
+
+    // Goto timetable from empty widget
+    const gotoTkbBtn = container.querySelector('#btn-goto-timetable');
+    if (gotoTkbBtn) {
+      gotoTkbBtn.addEventListener('click', () => {
+        this.activeTab = 'planner';
+        this.activePlannerSubTab = 'timetable';
+        this.render();
+      });
+    }
+
     // Chatbot Quick Choices
     container.querySelectorAll('.quick-choice-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const choice = btn.getAttribute('data-choice');
         const replyEl = container.querySelector('#chatbot-reply-text');
-        if (!replyEl) return;
 
-        if (choice === 'feeling_good') {
-          replyEl.innerHTML = "Tuyệt cú mèo! Năng lượng của bạn đang ở mức cao. AI đã đẩy bài tập <strong>Toán Tích phân</strong> lên hàng đầu để bạn giải quyết trọn vẹn trong 60 phút tới.";
+        if (choice === 'start_checkin' || choice === 'update_checkin') {
+          this.showCheckInModal();
+        } else if (choice === 'quick_good') {
+          store.saveCheckIn({ sleepHours: 7, alertness: 8, availableMinutes: 180, userNotes: "Tỉnh táo, năng lượng tốt" });
+          this.showToast("Đã lưu Check-in: Ngủ 7h, học 180 phút!", 'success');
+          this.render();
+        } else if (choice === 'quick_tired') {
+          store.saveCheckIn({ sleepHours: 5.5, alertness: 5, availableMinutes: 90, userNotes: "Hơi mệt mỏi, học phiên ngắn" });
+          store.setMode('low_energy');
+          this.showToast("Đã lưu Check-in: Bật chế độ ít năng lượng.", 'warning');
+          this.render();
+        } else if (choice === 'focus_add_task') {
+          const titleInput = container.querySelector('#qa-title');
+          if (titleInput) {
+            titleInput.focus();
+            titleInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        } else if (choice === 'goto_timetable') {
+          this.activeTab = 'planner';
+          this.activePlannerSubTab = 'timetable';
+          this.render();
+        } else if (choice === 'feeling_good') {
+          if (replyEl) replyEl.innerHTML = "Tuyệt cú mèo! Năng lượng của bạn đang rất cao. Hãy chọn bài tập quan trọng nhất để giải quyết dứt điểm trong 45 - 60 phút tới.";
           store.setMode('normal');
         } else if (choice === 'feeling_tired') {
-          replyEl.innerHTML = "Được rồi, mình hiểu bạn đang mệt. Hãy bật <strong>Chế độ ít năng lượng</strong>, chia nhỏ thành các phiên 25 phút Pomodoro và hoãn các bài deadline mềm sang ngày mai.";
+          if (replyEl) replyEl.innerHTML = "Mình hiểu bạn đang mệt. Hãy bật <strong>Chế độ ít năng lượng</strong>, chia thành các phiên ngắn 25p Pomodoro và đi ngủ sớm.";
           store.setMode('low_energy');
         } else if (choice === 'review_math') {
-          replyEl.innerHTML = "Đã chọn bài Toán Tích phân! AI khuyến nghị rà soát 3 công thức đạo hàm/tích phân cơ bản trong 15 phút đầu trước khi giải bài vận dụng.";
-        } else if (choice === 'update_checkin') {
-          this.showCheckInModal();
+          if (replyEl) replyEl.innerHTML = "Đã ghi nhận! AI khuyến nghị rà soát các công thức cơ bản trong 15 phút đầu trước khi giải bài tập vận dụng.";
         }
       });
     });
@@ -934,45 +1043,30 @@ export const UI = {
             </div>
             
             <div style="display:flex;flex-direction:column;gap:1rem;">
-              <div>
-                <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.25rem;">
-                  <span>Toán học (360 phút)</span>
-                  <span style="font-weight:700;">85%</span>
+              ${tasks.length === 0 ? `
+                <div style="text-align:center;padding:1.5rem;color:var(--text-muted);font-size:0.85rem;">
+                  Chưa có bài tập theo môn. Hãy thêm bài tập để theo dõi tiến độ hoàn thành!
                 </div>
-                <div style="background:var(--surface-muted);height:8px;border-radius:4px;overflow:hidden;">
-                  <div style="background:var(--primary-500);width:85%;height:100%;"></div>
-                </div>
-              </div>
-
-              <div>
-                <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.25rem;">
-                  <span>Tiếng Anh (240 phút)</span>
-                  <span style="font-weight:700;">70%</span>
-                </div>
-                <div style="background:var(--surface-muted);height:8px;border-radius:4px;overflow:hidden;">
-                  <div style="background:var(--color-info);width:70%;height:100%;"></div>
-                </div>
-              </div>
-
-              <div>
-                <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.25rem;">
-                  <span>Vật lý (210 phút)</span>
-                  <span style="font-weight:700;">50%</span>
-                </div>
-                <div style="background:var(--surface-muted);height:8px;border-radius:4px;overflow:hidden;">
-                  <div style="background:var(--color-warning);width:50%;height:100%;"></div>
-                </div>
-              </div>
-
-              <div>
-                <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.25rem;">
-                  <span>Ngữ văn & Khác (170 phút)</span>
-                  <span style="font-weight:700;">90%</span>
-                </div>
-                <div style="background:var(--surface-muted);height:8px;border-radius:4px;overflow:hidden;">
-                  <div style="background:var(--color-purple);width:90%;height:100%;"></div>
-                </div>
-              </div>
+              ` : (() => {
+        const subjects = [...new Set(tasks.map(t => t.subject))];
+        return subjects.map(sub => {
+          const subTasks = tasks.filter(t => t.subject === sub);
+          const completedSub = subTasks.filter(t => t.status === 'completed').length;
+          const pct = Math.round((completedSub / subTasks.length) * 100);
+          const totalMins = subTasks.reduce((acc, t) => acc + (t.estimatedMinutes || 0), 0);
+          return `
+                    <div>
+                      <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.25rem;">
+                        <span>${sub} (${totalMins} phút)</span>
+                        <span style="font-weight:700;">${pct}%</span>
+                      </div>
+                      <div style="background:var(--surface-muted);height:8px;border-radius:4px;overflow:hidden;">
+                        <div style="background:var(--primary-500);width:${pct}%;height:100%;"></div>
+                      </div>
+                    </div>
+                  `;
+        }).join('');
+      })()}
             </div>
           </div>
 
@@ -1015,7 +1109,7 @@ export const UI = {
             
             ${this.activeTimetableView === 'daily' ? `
               <select class="input-field" id="select-timetable-day" style="width:140px;padding:0.4rem 0.8rem;">
-                ${[2,3,4,5,6,7,8].map(d => `<option value="${d}" ${this.activeTimetableDay === d ? 'selected' : ''}>${dayNames[d]}</option>`).join('')}
+                ${[2, 3, 4, 5, 6, 7, 8].map(d => `<option value="${d}" ${this.activeTimetableDay === d ? 'selected' : ''}>${dayNames[d]}</option>`).join('')}
               </select>
             ` : ''}
           </div>
@@ -1041,12 +1135,12 @@ export const UI = {
         ${this.activeTimetableView === 'weekly' ? `
           <!-- WEEKLY VIEW: 7 Days Grid -->
           <div class="weekly-timetable-grid">
-            ${[2,3,4,5,6,7,8].map(d => {
-              const daySlots = timetable.filter(s => Number(s.dayOfWeek) === d)
-                .sort((a,b) => a.startTime.localeCompare(b.startTime));
-              const isToday = (new Date().getDay() === 0 ? 8 : new Date().getDay() + 1) === d;
+            ${[2, 3, 4, 5, 6, 7, 8].map(d => {
+      const daySlots = timetable.filter(s => Number(s.dayOfWeek) === d)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+      const isToday = (new Date().getDay() === 0 ? 8 : new Date().getDay() + 1) === d;
 
-              return `
+      return `
                 <div class="day-column ${isToday ? 'today' : ''}">
                   <div class="day-column-header">
                     <h4>${dayNames[d]}</h4>
@@ -1068,7 +1162,7 @@ export const UI = {
                   </div>
                 </div>
               `;
-            }).join('')}
+    }).join('')}
           </div>
         ` : `
           <!-- DAILY VIEW: Detailed timeline with hours -->
@@ -1235,12 +1329,12 @@ export const UI = {
               <p style="font-size:0.85rem;">Hãy thử thay đổi điều kiện lọc hoặc bấm "+ Thêm Nhiệm Vụ Mới".</p>
             </div>
           ` : filteredTasks.map(task => {
-            const p = EcoAlgorithms.calculatePriorityScore(task);
-            const risk = EcoAlgorithms.predictDeadlineRisk(task, data.todayCheckIn?.availableMinutes || 180);
-            const subtasks = task.subtasks || [];
-            const completedSubtasks = subtasks.filter(st => st.completed).length;
+      const p = EcoAlgorithms.calculatePriorityScore(task);
+      const risk = EcoAlgorithms.predictDeadlineRisk(task, data.todayCheckIn?.availableMinutes || 180);
+      const subtasks = task.subtasks || [];
+      const completedSubtasks = subtasks.filter(st => st.completed).length;
 
-            return `
+      return `
               <div class="task-item-card ${task.status === 'completed' ? 'task-completed' : ''}" data-task-id="${task.id}">
                 
                 <!-- Main Header Row -->
@@ -1270,8 +1364,8 @@ export const UI = {
                     <button class="btn btn-outline btn-sm decompose-task-btn" data-task-id="${task.id}">
                       🤖 AI Chia Nhỏ
                     </button>
-                    <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" style="color:var(--color-alert);">
-                      ✕
+                    <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" style="color:var(--color-alert);border:none;padding:0.35rem 0.65rem;border-radius:var(--radius-sm);background:rgba(239,68,68,0.1);display:inline-flex;align-items:center;gap:0.25rem;cursor:pointer;" title="Xóa nhiệm vụ">
+                      <span>🗑️</span><span>Xóa</span>
                     </button>
                   </div>
                 </div>
@@ -1307,7 +1401,7 @@ export const UI = {
 
               </div>
             `;
-          }).join('')}
+    }).join('')}
         </div>
 
       </div>
@@ -1453,9 +1547,14 @@ export const UI = {
                     <option value="unexpected_event">Có việc đột xuất</option>
                   </select>
 
-                  <button class="btn btn-primary btn-sm btn-reschedule-confirm" data-task-id="${task.id}">
-                    ✅ Xác Nhận Kế Hoạch Mới
-                  </button>
+                  <div style="display:flex;gap:0.5rem;align-items:center;">
+                    <button class="btn btn-primary btn-sm btn-reschedule-confirm" data-task-id="${task.id}">
+                      ✅ Xác Nhận Kế Hoạch Mới
+                    </button>
+                    <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" style="color:var(--color-alert);border:none;background:rgba(239,68,68,0.1);padding:0.35rem 0.65rem;border-radius:var(--radius-sm);cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem;" title="Xóa nhiệm vụ">
+                      <span>🗑️</span><span>Xóa</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div class="backlog-proposal-box" id="proposal-${task.id}" style="margin-top:0.75rem;padding:0.75rem 1rem;background:var(--primary-50);border:1px solid var(--primary-200);border-radius:var(--radius-sm);font-size:0.82rem;color:var(--primary-900);">
@@ -1485,9 +1584,14 @@ export const UI = {
                   Môn: ${task.subject} • Hạn chót: ${task.deadline} • Ước tính: ${task.estimatedMinutes}p
                 </div>
               </div>
-              <button class="btn btn-outline btn-sm schedule-into-slot-btn" data-task-id="${task.id}">
-                📅 Xếp vào thời khóa biểu
-              </button>
+              <div style="display:flex;align-items:center;gap:0.5rem;">
+                <button class="btn btn-outline btn-sm schedule-into-slot-btn" data-task-id="${task.id}">
+                  📅 Xếp vào TKB
+                </button>
+                <button class="btn btn-secondary btn-sm delete-task-btn" data-task-id="${task.id}" style="color:var(--color-alert);border:none;background:rgba(239,68,68,0.1);padding:0.35rem 0.65rem;border-radius:var(--radius-sm);cursor:pointer;display:inline-flex;align-items:center;gap:0.25rem;" title="Xóa nhiệm vụ">
+                  <span>🗑️</span><span>Xóa</span>
+                </button>
+              </div>
             </div>
           `).join('')}
         </div>
@@ -1525,6 +1629,18 @@ export const UI = {
           rescheduleCount: 1
         });
         this.showToast("Kế hoạch mới đã được xác nhận và xếp lại vào Study Planner!", 'success');
+      });
+    });
+
+    // Delete task in backlog
+    container.querySelectorAll('.delete-task-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const taskId = btn.getAttribute('data-task-id');
+        if (confirm("Bạn có chắc chắn muốn xóa nhiệm vụ này không?")) {
+          store.deleteTask(taskId);
+          this.showToast("Đã xóa nhiệm vụ thành công.", 'info');
+        }
       });
     });
 
@@ -1858,6 +1974,8 @@ export const UI = {
   renderWeeklyReports(container, state) {
     const { data } = state;
     const stats = data.weeklyStats || {};
+    const totalMinutes = stats.totalStudyMinutes || 0;
+    const hasData = totalMinutes > 0;
 
     container.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:1.75rem;">
@@ -1868,7 +1986,7 @@ export const UI = {
             <div class="stat-icon" style="background:#d1fae5;color:#047857;">🎯</div>
             <div class="stat-info">
               <div class="label">Tỷ Lệ Hoàn Thành</div>
-              <div class="value">${stats.completionRate || 85}%</div>
+              <div class="value">${stats.completionRate || 0}%</div>
               <div class="subtext">Tuần này</div>
             </div>
           </div>
@@ -1877,7 +1995,7 @@ export const UI = {
             <div class="stat-icon" style="background:#dbeafe;color:#1e40af;">⏱️</div>
             <div class="stat-info">
               <div class="label">Đúng Deadline</div>
-              <div class="value">${stats.onTimeRate || 92}%</div>
+              <div class="value">${stats.onTimeRate || 0}%</div>
               <div class="subtext">Đạt chuẩn mục tiêu</div>
             </div>
           </div>
@@ -1886,8 +2004,8 @@ export const UI = {
             <div class="stat-icon" style="background:#ede9fe;color:#6d28d9;">📚</div>
             <div class="stat-info">
               <div class="label">Tổng Giờ Học</div>
-              <div class="value">${Math.round((stats.totalStudyMinutes || 980) / 60)}h</div>
-              <div class="subtext">${stats.totalStudyMinutes || 980} phút thực tế</div>
+              <div class="value">${Math.round(totalMinutes / 60)}h</div>
+              <div class="subtext">${totalMinutes} phút thực tế</div>
             </div>
           </div>
 
@@ -1895,7 +2013,7 @@ export const UI = {
             <div class="stat-icon" style="background:#fef3c7;color:#b45309;">🌙</div>
             <div class="stat-info">
               <div class="label">Giấc Ngủ TB</div>
-              <div class="value">${stats.sleepAverageHours || 7.2}h</div>
+              <div class="value">${stats.sleepAverageHours || (data.todayCheckIn?.sleepHours || 0)}h</div>
               <div class="subtext">Mỗi đêm</div>
             </div>
           </div>
@@ -1913,9 +2031,13 @@ export const UI = {
             </div>
 
             <div style="display:flex;flex-direction:column;gap:1.25rem;">
-              ${Object.entries(stats.subjectBreakdown || {}).map(([subject, minutes]) => {
-                const percent = Math.round((minutes / (stats.totalStudyMinutes || 980)) * 100);
-                return `
+              ${!hasData || Object.keys(stats.subjectBreakdown || {}).length === 0 ? `
+                <div style="text-align:center;padding:2rem;color:var(--text-muted);font-size:0.85rem;">
+                  Chưa có dữ liệu học tập tuần này. Hãy hoàn thành các phiên học trong Study Review để ghi nhận thời lượng thực tế!
+                </div>
+              ` : Object.entries(stats.subjectBreakdown).map(([subject, minutes]) => {
+      const percent = Math.round((minutes / totalMinutes) * 100);
+      return `
                   <div>
                     <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.35rem;font-weight:700;">
                       <span>${subject} (${minutes} phút)</span>
@@ -1926,7 +2048,7 @@ export const UI = {
                     </div>
                   </div>
                 `;
-              }).join('')}
+    }).join('')}
             </div>
           </div>
 
@@ -1934,26 +2056,32 @@ export const UI = {
             <div class="card-header">
               <div>
                 <h3><span>💡</span> Nhận Xét & Đề Xuất Của AI Có Căn Cứ</h3>
-                <p>Dựa trên dữ liệu thực tế: 980 phút học, 2 lần dời lịch</p>
+                <p>${hasData ? `Dựa trên dữ liệu thực tế: ${totalMinutes} phút học` : 'Chờ ghi nhận dữ liệu học tập'}</p>
               </div>
             </div>
 
-            <div class="ai-reasoning-box" style="margin-bottom:1rem;">
-              <div class="ai-reasoning-title">🔍 Nhận xét tiến độ:</div>
-              <ul class="ai-bullet-list">
-                <li>Bạn duy trì rất tốt môn <strong>Toán</strong> (chiếm 36% tổng thời gian) và hoàn thành đúng tiến độ các đề thi thử.</li>
-                <li>Môn <strong>Vật lý</strong> có 1 bài tập bị trễ deadline hôm qua do ước tính thời gian chưa sát thực tế. AI đã tự động tăng hệ số thời lượng x1.25.</li>
-                <li>Thời lượng ngủ đạt <strong>7.2 giờ/đêm</strong>, bảo vệ sức khỏe tốt và tuân thủ đúng khuyến nghị của Sleep Shield.</li>
-              </ul>
-            </div>
+            ${!hasData ? `
+              <div style="padding:1.5rem;background:var(--surface-muted);border-radius:var(--radius-md);color:var(--text-secondary);font-size:0.88rem;line-height:1.6;">
+                🌱 <strong>Chào bạn mới!</strong> AI chưa ghi nhận dữ liệu phiên học nào trong tuần này. Sau khi bạn hoàn thành các buổi học và cập nhật trong <em>Study Review</em>, AI sẽ phân tích sự chênh lệch giữa thời gian dự kiến và thực tế, cũng như đánh giá thói quen nghỉ ngơi của bạn tại đây.
+              </div>
+            ` : `
+              <div class="ai-reasoning-box" style="margin-bottom:1rem;">
+                <div class="ai-reasoning-title">🔍 Nhận xét tiến độ:</div>
+                <ul class="ai-bullet-list">
+                  <li>Bạn đã tích lũy được <strong>${totalMinutes} phút học</strong> trong tuần này.</li>
+                  <li>Tỷ lệ hoàn thành nhiệm vụ đạt <strong>${stats.completionRate || 0}%</strong>.</li>
+                  <li>Thời lượng ngủ đạt <strong>${stats.sleepAverageHours || data.todayCheckIn?.sleepHours || 7} giờ/đêm</strong> theo chuẩn Sleep Shield.</li>
+                </ul>
+              </div>
 
-            <div class="ai-reasoning-box">
-              <div class="ai-reasoning-title">🚀 Đề xuất cải thiện tuần tới:</div>
-              <ul class="ai-bullet-list">
-                <li>Nên tăng cường 2 phiên giải đề <strong>Tiếng Anh Reading</strong> vào các khoảng thời gian trống sáng thứ 7.</li>
-                <li>Trước khi giải bài tập Lý vận dụng cao, hãy dành 15 phút chia nhỏ lý thuyết để tránh bị tắc nghẽn ý tưởng.</li>
-              </ul>
-            </div>
+              <div class="ai-reasoning-box">
+                <div class="ai-reasoning-title">🚀 Đề xuất cải thiện:</div>
+                <ul class="ai-bullet-list">
+                  <li>Tiếp tục duy trì việc chia nhỏ các bài tập khó thành các phiên 25 - 45 phút.</li>
+                  <li>Bảo vệ giờ ngủ khoa học, tránh học dồn vào ban đêm.</li>
+                </ul>
+              </div>
+            `}
           </div>
 
         </div>
@@ -1968,6 +2096,8 @@ export const UI = {
   renderSettings(container, state) {
     const { currentUser, data } = state;
     const settings = data.settings || {};
+    const supabaseConnected = !!getSupabase();
+    const currentAnonKey = getSupabaseAnonKey();
 
     container.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:1.75rem;">
@@ -2000,6 +2130,49 @@ export const UI = {
               </p>
             </div>
           </div>
+        </div>
+
+        <!-- Supabase Cloud Database Integration -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3><span>☁️</span> Cơ Sở Dữ Liệu Đám Mây Supabase</h3>
+              <p>Lưu trữ và đồng bộ dữ liệu học tập lên máy chủ đám mây Supabase</p>
+            </div>
+            <span class="badge ${supabaseConnected ? 'badge-success' : 'badge-warning'}">
+              ${supabaseConnected ? '🟢 Đã kết nối Supabase Cloud' : '🟡 Cần Anon Key để đồng bộ Cloud'}
+            </span>
+          </div>
+
+          <form id="supabase-settings-form" style="display:flex;flex-direction:column;gap:1.25rem;">
+            <div style="background:var(--surface-muted);border:1px solid var(--border-light);border-radius:var(--radius-md);padding:1.25rem;">
+              <div style="display:flex;flex-direction:column;gap:1rem;">
+                <div>
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">
+                    Supabase Project URL:
+                  </label>
+                  <input type="text" class="input-field" id="cfg-supabase-url" value="${SUPABASE_URL}" readonly style="background:var(--surface-card);cursor:not-allowed;">
+                </div>
+
+                <div>
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">
+                    Supabase Anon / Public Key:
+                  </label>
+                  <input type="password" class="input-field" id="cfg-supabase-key" value="${currentAnonKey}" placeholder="Dán anon public key từ Supabase Dashboard (Project Settings -> API)...">
+                  <span style="font-size:0.75rem;color:var(--text-muted);margin-top:4px;display:block;">
+                    Lấy tại: <strong>Supabase Dashboard -> Settings -> API -> Project API keys -> anon (public)</strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+              <span style="font-size:0.8rem;color:var(--text-secondary);">
+                💡 File cấu trúc bảng: <code>supabase_schema.sql</code> (đã tạo sẵn trong thư mục dự án)
+              </span>
+              <button type="submit" class="btn btn-primary">Lưu & Kết Nối Supabase</button>
+            </div>
+          </form>
         </div>
 
         <!-- Notification Channels & Integration Settings -->
@@ -2151,6 +2324,23 @@ export const UI = {
       });
     }
 
+    // Supabase form submit
+    const supabaseForm = container.querySelector('#supabase-settings-form');
+    if (supabaseForm) {
+      supabaseForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const key = container.querySelector('#cfg-supabase-key').value.trim();
+        setSupabaseAnonKey(key);
+        if (key) {
+          this.showToast("Đã lưu khóa API Supabase! Đang kết nối Cloud...", 'success');
+          store.syncToSupabase();
+        } else {
+          this.showToast("Đã gỡ khóa Supabase. Hệ thống chuyển về lưu trữ cục bộ LocalStorage.", 'info');
+        }
+        this.render();
+      });
+    }
+
     // Profile form submit
     const profileForm = container.querySelector('#profile-update-form');
     if (profileForm) {
@@ -2209,11 +2399,12 @@ export const UI = {
   // =========================================================================
   // AUTHENTICATION MODAL (Đăng Nhập, Đăng Ký, Google OAuth & SMS Config)
   // =========================================================================
-  renderAuthModal() {
+  renderAuthModal(initialMode) {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
-    let mode = 'login'; // 'login' | 'register' | 'forgot'
+    const hasAccounts = (store.accounts || []).length > 0;
+    let mode = initialMode || (hasAccounts ? 'login' : 'register'); // 'login' | 'register' | 'forgot'
 
     const renderForm = () => {
       container.innerHTML = `
@@ -2231,15 +2422,14 @@ export const UI = {
                 <form id="auth-form" style="display:flex;flex-direction:column;gap:1rem;">
                   <div>
                     <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Email hoặc Số điện thoại:</label>
-                    <input type="text" class="input-field" id="auth-identifier" value="minhkhoa@ecostudy.edu.vn" required>
+                    <input type="text" class="input-field" id="auth-identifier" placeholder="Nhập email hoặc số điện thoại" required>
                   </div>
                   <div>
                     <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Mật khẩu:</label>
-                    <input type="password" class="input-field" id="auth-password" value="123" required>
+                    <input type="password" class="input-field" id="auth-password" placeholder="Nhập mật khẩu" required>
                   </div>
                   <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.8rem;">
                     <a href="#" id="auth-goto-forgot" style="color:var(--primary-600);font-weight:600;">Quên mật khẩu?</a>
-                    <span style="color:var(--text-muted);">Mật khẩu mẫu: 123</span>
                   </div>
                   <button type="submit" class="btn btn-primary" style="margin-top:0.5rem;">Đăng Nhập Ngay</button>
                 </form>
@@ -2353,7 +2543,12 @@ export const UI = {
               const pwd = container.querySelector('#auth-password').value;
               store.login(id, pwd);
               container.innerHTML = '';
-              this.showToast(`Chào mừng ${store.getState().currentUser.name} quay trở lại!`, 'success');
+              const state = store.getState();
+              this.showToast(`Chào mừng ${state.currentUser.name} quay trở lại!`, 'success');
+              const todayStr = new Date().toISOString().split('T')[0];
+              if (!state.data?.todayCheckIn || state.data?.todayCheckIn?.date !== todayStr) {
+                setTimeout(() => this.showCheckInModal(), 400);
+              }
             } else if (mode === 'register') {
               const name = container.querySelector('#reg-name').value;
               const email = container.querySelector('#reg-email').value;
@@ -2361,7 +2556,8 @@ export const UI = {
               const password = container.querySelector('#reg-password').value;
               store.register({ name, email, phone, password });
               container.innerHTML = '';
-              this.showToast(`Đăng ký tài khoản thành công! Chào mừng bạn.`, 'success');
+              this.showToast(`Đăng ký tài khoản thành công! Hãy check-in để bắt đầu.`, 'success');
+              setTimeout(() => this.showCheckInModal(), 400);
             } else if (mode === 'forgot') {
               const id = container.querySelector('#forgot-identifier').value;
               const newPwd = container.querySelector('#forgot-new-pwd').value;

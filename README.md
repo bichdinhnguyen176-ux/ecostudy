@@ -41,15 +41,12 @@ Theo các yêu cầu nâng cấp mới nhất trong tài liệu `LỖI CẦN S�
 
 ---
 
-## 🔐 Tài Khoản Đăng Nhập Thử Nghiệm
+## 🔐 Tài Khoản & Đăng Nhập
 
 Hệ thống hỗ trợ quản lý đa tài khoản độc lập trong LocalStorage. Dữ liệu của từng tài khoản được lưu riêng biệt:
 
-- **Tài khoản mẫu có sẵn:**
-  - **Email:** `minhkhoa@ecostudy.edu.vn`
-  - **Mật khẩu:** `123`
-  - *(Tài khoản này đã có sẵn dữ liệu nhiệm vụ, thời khóa biểu và lịch sử học tập phong phú để bạn kiểm thử ngay lập tức).*
-- **Đăng ký tài khoản mới:** Bạn có thể bấm "Đăng ký miễn phí" trong modal Đăng nhập để tạo thêm tài khoản riêng.
+- **Đăng ký tài khoản mới:** Bạn chỉ cần bấm "Đăng ký miễn phí" trên giao diện để tạo tài khoản cá nhân với tên, email/số điện thoại và mật khẩu của bạn.
+- **Bảo mật:** Dữ liệu học tập, thời khóa biểu và cài đặt đều được lưu trữ riêng biệt theo từng tài khoản.
 
 ---
 
