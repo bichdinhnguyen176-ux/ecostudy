@@ -1943,6 +1943,130 @@ button, input, select, textarea {
   box-shadow: 0 15px 30px -5px rgba(0, 0, 0, 0.2);
 }
 
+/* =========================================================================
+   RESPONSIVE OPTIMIZATIONS FOR MOBILE (< 768px and < 640px)
+   ========================================================================= */
+
+html, body {
+  overflow-x: hidden !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+  box-sizing: border-box !important;
+}
+
+.main-wrapper, .content-area, .app-container {
+  overflow-x: hidden !important;
+  max-width: 100vw !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+/* TIMETABLE HORIZONTAL SCROLL WRAPPER */
+.timetable-scroll-wrapper {
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch !important;
+  padding-bottom: 0.5rem;
+}
+
+/* PREVIEW TABLE FOR FILE / IMAGE REVIEW BEFORE SAVING */
+.preview-table-container {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0.75rem 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+}
+
+.preview-table {
+  width: 100%;
+  min-width: 620px;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.preview-table th {
+  background: var(--surface-muted);
+  padding: 0.6rem 0.75rem;
+  font-weight: 700;
+  color: var(--text-main);
+  text-align: left;
+  border-bottom: 2px solid var(--border-light);
+  white-space: nowrap;
+}
+
+.preview-table td {
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--border-light);
+  vertical-align: middle;
+}
+
+.preview-table input, .preview-table select {
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  font-size: 0.82rem;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  min-height: 38px;
+}
+
+@media (max-width: 768px) {
+  /* Touch target sizes - comfortable touch area (min 44px) */
+  button, .btn, input, select, textarea {
+    min-height: 44px;
+    box-sizing: border-box;
+  }
+
+  .btn-sm {
+    min-height: 40px;
+    padding: 0.4rem 0.85rem;
+  }
+
+  /* Prevent text overlapping / clipping */
+  h1, h2, h3, h4, p, span, label, div {
+    word-break: break-word;
+    overflow-wrap: break-word;
+  }
+
+  .topbar {
+    height: auto !important;
+    min-height: 60px !important;
+    padding: 0.6rem 0.85rem !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+  }
+
+  .topbar-right {
+    flex-wrap: wrap !important;
+    gap: 0.4rem !important;
+    justify-content: flex-end !important;
+  }
+
+  .energy-toggle-bar {
+    min-height: 42px !important;
+  }
+
+  .energy-toggle-btn {
+    min-height: 38px !important;
+    padding: 0.35rem 0.75rem !important;
+    font-size: 0.8rem !important;
+  }
+
+  .topbar-nav-btn {
+    min-height: 42px !important;
+    padding: 0.4rem 0.85rem !important;
+    font-size: 0.8rem !important;
+  }
+
+  .grid-2, .grid-3, .grid-4, .grid-main-side {
+    grid-template-columns: 1fr !important;
+  }
+}
+
 /* RESPONSIVE OPTIMIZATIONS FOR MOBILE (< 640px) */
 @media (max-width: 640px) {
   body {
@@ -2012,24 +2136,24 @@ button, input, select, textarea {
     padding: 1.2rem !important;
     margin: 0.5rem auto !important;
     box-sizing: border-box !important;
+    overflow-x: hidden !important;
   }
 
   /* General elements on mobile */
   .card {
     padding: 1rem !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
   }
 
-  h1 { font-size: 1.4rem !important; }
-  h2 { font-size: 1.25rem !important; }
+  h1 { font-size: 1.35rem !important; }
+  h2 { font-size: 1.2rem !important; }
   h3 { font-size: 1.05rem !important; }
-
-  .grid-2, .grid-3, .grid-4 {
-    grid-template-columns: 1fr !important;
-  }
 
   .weekly-timetable-grid {
     grid-template-columns: repeat(7, minmax(130px, 1fr)) !important;
     overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
   }
 }
 
@@ -2037,6 +2161,6 @@ button, input, select, textarea {
 @media (min-width: 641px) {
   .modal-content.spacious-modal {
     width: 90% !important;
-    max-width: 720px !important;
+    max-width: 760px !important;
   }
 }
