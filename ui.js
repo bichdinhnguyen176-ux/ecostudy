@@ -271,18 +271,27 @@ export const UI = {
     if (!splash) return;
 
     const dismiss = () => {
+      if (typeof window.dismissSplashScreen === 'function') {
+        window.dismissSplashScreen();
+        return;
+      }
       if (!splash.classList.contains('hidden')) {
         splash.classList.add('hidden');
-        setTimeout(() => { splash.style.display = 'none'; }, 500);
+        setTimeout(() => { splash.style.display = 'none'; }, 450);
       }
     };
 
-    if (enterBtn) enterBtn.addEventListener('click', dismiss);
+    if (enterBtn) {
+      enterBtn.addEventListener('click', dismiss);
+      enterBtn.addEventListener('touchend', dismiss);
+    }
     splash.addEventListener('click', (e) => {
-      if (e.target === splash) dismiss();
+      if (e.target === splash || e.target.id === 'enter-app-btn' || (e.target.closest && e.target.closest('#enter-app-btn'))) {
+        dismiss();
+      }
     });
 
-    setTimeout(dismiss, 2800);
+    setTimeout(dismiss, 2200);
   },
 
   // ---------------- SOUND & CHIME ----------------

@@ -68,10 +68,41 @@
         <h1 class="bunny-splash-title">EcoStudy</h1>
         <p class="bunny-splash-subtitle">Trợ Lý AI Đồng Hành Cùng Học Sinh</p>
         <div class="bunny-splash-badge">Learn Smart • Rest Well • Grow Better</div>
-        <button id="enter-app-btn" class="bunny-enter-btn">Bắt Đầu Học Ngay ✨</button>
+        <button id="enter-app-btn" class="bunny-enter-btn" onclick="dismissSplashScreen()">Bắt Đầu Học Ngay ✨</button>
       </div>
     </div>
   </div>
+
+  <script>
+    function dismissSplashScreen() {
+      var splash = document.getElementById('bunny-splash-screen');
+      if (splash && !splash.classList.contains('hidden')) {
+        splash.classList.add('hidden');
+        setTimeout(function() {
+          splash.style.display = 'none';
+        }, 450);
+      }
+    }
+    // Tự động đóng màn hình mở đầu sau 2.2 giây
+    setTimeout(dismissSplashScreen, 2200);
+
+    // Gắn sự kiện click và touch trực tiếp
+    (function() {
+      var btn = document.getElementById('enter-app-btn');
+      if (btn) {
+        btn.addEventListener('click', dismissSplashScreen);
+        btn.addEventListener('touchend', dismissSplashScreen);
+      }
+      var splash = document.getElementById('bunny-splash-screen');
+      if (splash) {
+        splash.addEventListener('click', function(e) {
+          if (e.target === splash || e.target.id === 'enter-app-btn' || (e.target.closest && e.target.closest('#enter-app-btn'))) {
+            dismissSplashScreen();
+          }
+        });
+      }
+    })();
+  </script>
 
   <div class="app-container">
     <!-- Sidebar Mobile Overlay -->
@@ -208,7 +239,7 @@
   <div class="toast-container" id="toast-container"></div>
 
   <!-- Excel Library (SheetJS) -->
-  <script src="scripts/xlsx.full.min.js"></script>
+  <script src="scripts/xlsx.full.min.js" defer></script>
 
   <!-- Application Entry Scripts -->
   <script type="module" src="scripts/app.js"></script>
