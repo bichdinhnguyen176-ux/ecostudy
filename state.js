@@ -18,7 +18,7 @@ const getDefaultInitialNotifications = () => [
   {
     id: `notif-${Date.now()}`,
     type: "system",
-    title: "Chào mừng đến với EcoStudy! 🌱",
+    title: "Chào mừng đến với EcoStudy!",
     message: "Hãy bắt đầu bằng việc thêm bài tập và thời khóa biểu của bạn để AI hỗ trợ sắp xếp lịch học tối ưu.",
     time: "Vừa xong",
     read: false,

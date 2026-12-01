@@ -15,14 +15,8 @@ window.EcoStudy = {
   algorithms: EcoAlgorithms
 };
 
-function startApp() {
+document.addEventListener('DOMContentLoaded', () => {
   console.log("🌱 EcoStudy Platform 2.0 Initializing...");
   UI.init();
   console.log("✅ EcoStudy 2.0 Ready! Concept: Learn Smart. Rest Well. Grow Better.");
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', startApp);
-} else {
-  startApp();
-}
+});

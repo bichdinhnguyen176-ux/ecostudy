@@ -55,15 +55,15 @@ export const EcoAlgorithms = {
    * Tuyệt đối không được nhồi nhét, bảo vệ giờ ngủ của học sinh.
    */
   assessFeasibility(tasks, availableMinutes = 180, fixedMinutes = 0, fatigueLevel = 1, sleepTarget = "23:00") {
-    const activeTasks = (tasks || []).filter(t => t.status !== 'completed');
-    const totalTaskMinutes = activeTasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) || 45), 0);
+    const activeTasks = (tasks || []).filter(t =>t.status!== 'completed');
+    const totalTaskMinutes = activeTasks.reduce((sum, t) =>sum + (Number(t.estimatedMinutes) || 45), 0);
     
     // Tối thiểu 10-12 phút nghỉ cho mỗi 45 phút học tập liên tục
     const breakSessions = Math.max(0, Math.floor(totalTaskMinutes / 45));
     const totalBreakMinutes = breakSessions * 12;
 
     const totalNeededMinutes = totalTaskMinutes + totalBreakMinutes;
-    const isOverloaded = totalNeededMinutes > availableMinutes;
+    const isOverloaded = totalNeededMinutes >availableMinutes;
     const loadPercentage = Math.min(150, Math.round((totalNeededMinutes / Math.max(1, availableMinutes)) * 100));
 
     let status = 'healthy';
@@ -79,7 +79,7 @@ export const EcoAlgorithms = {
       recommendations.push(`Kế hoạch vượt quá thời gian khả dụng ${excess} phút. AI không cho phép nhồi nhét để bảo vệ giờ ngủ ${sleepTarget}.`);
       recommendations.push("Đề xuất: Chuyển nhiệm vụ có độ ưu tiên thấp hoặc deadline mềm sang ngày mai.");
       recommendations.push("Chia nhỏ các bài tập lớn để giải quyết từng phần thay vì ôm đồm toàn bộ.");
-    } else if (loadPercentage > 85) {
+    } else if (loadPercentage >85) {
       status = 'tight';
       recommendations.push("Lịch học khá kín (chiếm >85% thời gian tối nay). Cần tuân thủ thời gian giải lao 10 phút giữa các phiên.");
       recommendations.push(`Cần kết thúc toàn bộ việc học trước ${sleepTarget} để chuẩn bị đi ngủ.`);
@@ -90,7 +90,7 @@ export const EcoAlgorithms = {
     }
 
     return {
-      isFeasible: !isOverloaded && fatigueLevel !== 3,
+      isFeasible:!isOverloaded && fatigueLevel!== 3,
       status,
       totalTaskMinutes,
       totalBreakMinutes,
@@ -127,7 +127,7 @@ export const EcoAlgorithms = {
         level: 3,
         name: "Cần nghỉ ngơi (Smart Rest)",
         class: "danger",
-        badge: "Cần nghỉ ngơi 🛑",
+        badge: "Cần nghỉ ngơi ",
         advice: "Năng lượng cạn kiệt hoặc thiếu ngủ. AI khuyến cáo tạm dừng học tập, chợp mắt hoặc nghỉ ngơi để phục hồi não bộ."
       };
     } else if (fatiguePoints >= 3) {
@@ -135,7 +135,7 @@ export const EcoAlgorithms = {
         level: 2,
         name: "Cần điều chỉnh",
         class: "warning",
-        badge: "Cần điều chỉnh ⚠️",
+        badge: "Cần điều chỉnh ",
         advice: "Có dấu hiệu mệt mỏi hoặc học liên tục. Hãy áp dụng phiên học ngắn 25 phút kèm 5 phút vận động nhẹ."
       };
     } else {
@@ -143,7 +143,7 @@ export const EcoAlgorithms = {
         level: 1,
         name: "Năng lượng tốt",
         class: "green",
-        badge: "Năng lượng tốt ✨",
+        badge: "Năng lượng tốt ",
         advice: "Thể lực và tinh thần tối ưu. Đây là thời điểm vàng để giải quyết các bài tập khó và môn học tư duy sâu."
       };
     }
@@ -163,19 +163,19 @@ export const EcoAlgorithms = {
 
     const minutesUntilSleep = targetTotalMinutes - currentTotalMinutes;
 
-    if (minutesUntilSleep <= 0 && minutesUntilSleep > -180) {
+    if (minutesUntilSleep <= 0 && minutesUntilSleep >-180) {
       return {
         shouldStop: true,
         type: 'sleep_time',
-        title: '🌙 Đã đến giờ đi ngủ mục tiêu!',
+        title: ' Đã đến giờ đi ngủ mục tiêu!',
         message: `Đã đến mốc ${sleepTarget}. Hãy cất sách vở và chuẩn bị đi ngủ. Giấc ngủ đủ giúp củng cố 40% trí nhớ dài hạn.`,
         priority: 'high'
       };
-    } else if (minutesUntilSleep > 0 && minutesUntilSleep <= 30) {
+    } else if (minutesUntilSleep >0 && minutesUntilSleep <= 30) {
       return {
         shouldStop: false,
         type: 'pre_sleep',
-        title: '⏳ Sắp đến giờ nghỉ ngơi (30 phút nữa)',
+        title: ' Sắp đến giờ nghỉ ngơi (30 phút nữa)',
         message: `Chỉ còn ${minutesUntilSleep} phút trước mốc ${sleepTarget}. Hãy thu dọn bàn học, hoàn thành nốt đoạn đang viết dở.`,
         priority: 'medium'
       };
@@ -185,7 +185,7 @@ export const EcoAlgorithms = {
       return {
         shouldStop: false,
         type: 'break_needed',
-        title: '☕ Bạn đã học liên tục 60 phút!',
+        title: ' Bạn đã học liên tục 60 phút!',
         message: 'Hãy đứng dậy, uống nước, vươn vai và nhìn xa trong 5-10 phút để tránh căng thẳng mắt và mỏi cơ.',
         priority: 'medium'
       };
@@ -233,7 +233,7 @@ export const EcoAlgorithms = {
     const chosen = templates[subject] || templates["Toán"];
     const multiplier = studentLevel === 'yếu' ? 1.25 : studentLevel === 'khá' ? 0.9 : 1.0;
 
-    return chosen.map((item, idx) => ({
+    return chosen.map((item, idx) =>({
       id: `sub-${Date.now()}-${idx}`,
       title: item.title,
       duration: Math.round(item.duration * multiplier),
@@ -248,8 +248,8 @@ export const EcoAlgorithms = {
    */
   analyzeTimetableSlots(slots = [], dayOfWeek = 1) {
     const daySlots = (slots || [])
-      .filter(s => Number(s.dayOfWeek) === Number(dayOfWeek))
-      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+      .filter(s =>Number(s.dayOfWeek) === Number(dayOfWeek))
+      .sort((a, b) =>a.startTime.localeCompare(b.startTime));
 
     const conflicts = [];
     const freeSlots = [];
@@ -259,7 +259,7 @@ export const EcoAlgorithms = {
       const cur = daySlots[i];
       const next = daySlots[i + 1];
 
-      if (cur.endTime > next.startTime) {
+      if (cur.endTime >next.startTime) {
         conflicts.push({
           slot1: cur,
           slot2: next,
@@ -355,28 +355,28 @@ export const EcoAlgorithms = {
     if (daysUntilDeadline < 0) {
       return {
         riskLevel: 'overdue',
-        text: 'Đã quá hạn 🚨',
+        text: 'Đã quá hạn ',
         color: 'var(--color-alert)',
         advice: 'Nhiệm vụ đã quá deadline! Cần đưa vào Backlog Manager để phân tích nguyên nhân và sắp xếp lại kế hoạch.'
       };
-    } else if (task.deadlineType === 'hard' && daysUntilDeadline <= 1 && estimatedNeeded > remainingAvailableMinutes) {
+    } else if (task.deadlineType === 'hard' && daysUntilDeadline <= 1 && estimatedNeeded >remainingAvailableMinutes) {
       return {
         riskLevel: 'high',
-        text: 'Nguy cơ trễ hạn cao ⚠️',
+        text: 'Nguy cơ trễ hạn cao ',
         color: 'var(--color-alert)',
         advice: 'Thời gian khả dụng tối nay không đủ cho bài tập này. Cần tập trung giải quyết phần trọng tâm ngay lập tức.'
       };
     } else if (daysUntilDeadline <= 1) {
       return {
         riskLevel: 'medium',
-        text: 'Hạn chót hôm nay / ngày mai ⏱️',
+        text: 'Hạn chót hôm nay / ngày mai ',
         color: 'var(--color-warning)',
         advice: 'Sắp đến hạn, nên xếp vào danh sách nhiệm vụ ưu tiên hoàn thành trong ngày.'
       };
     } else {
       return {
         riskLevel: 'safe',
-        text: 'Tiến độ an toàn ✅',
+        text: 'Tiến độ an toàn ',
         color: 'var(--color-success)',
         advice: 'Thời gian còn dồi dào, hãy phân bổ đều đặn theo thời khóa biểu.'
       };

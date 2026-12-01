@@ -14,9 +14,9 @@
 
 export const EMAIL_CONFIG = {
   // Thay thế bằng thông tin thực tế từ tài khoản EmailJS của bạn:
-  serviceId: "service_ecostudy",
-  templateId: "template_ecostudy",
-  publicKey: "sb_emailjs_public_key",
+  serviceId: "[Dán Service ID thật của bạn]",
+  templateId: "[Dán Template ID thật của bạn]",
+  publicKey: "[Dán Public Key thật của bạn]",
   enabled: true
 };
 
@@ -28,14 +28,7 @@ export async function sendEmailReminder({ to_email, task_name, deadline_time, me
     throw new Error("Chưa có địa chỉ Gmail nhận thông báo.");
   }
 
-  // Đọc cấu hình từ localStorage nếu người dùng đã lưu tùy chỉnh trong Cài đặt
-  let config = { ...EMAIL_CONFIG };
-  try {
-    const savedConfig = localStorage.getItem("ECOSTUDY_EMAIL_CONFIG");
-    if (savedConfig) {
-      config = { ...config, ...JSON.parse(savedConfig) };
-    }
-  } catch (e) {}
+  const config = { ...EMAIL_CONFIG };
 
   const payload = {
     service_id: config.serviceId,

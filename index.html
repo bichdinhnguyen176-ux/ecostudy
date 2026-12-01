@@ -68,41 +68,10 @@
         <h1 class="bunny-splash-title">EcoStudy</h1>
         <p class="bunny-splash-subtitle">Trợ Lý AI Đồng Hành Cùng Học Sinh</p>
         <div class="bunny-splash-badge">Learn Smart • Rest Well • Grow Better</div>
-        <button id="enter-app-btn" class="bunny-enter-btn" onclick="dismissSplashScreen()">Bắt Đầu Học Ngay ✨</button>
+        <button id="enter-app-btn" class="bunny-enter-btn">Bắt Đầu Học Ngay</button>
       </div>
     </div>
   </div>
-
-  <script>
-    function dismissSplashScreen() {
-      var splash = document.getElementById('bunny-splash-screen');
-      if (splash && !splash.classList.contains('hidden')) {
-        splash.classList.add('hidden');
-        setTimeout(function() {
-          splash.style.display = 'none';
-        }, 450);
-      }
-    }
-    // Tự động đóng màn hình mở đầu sau 2.2 giây
-    setTimeout(dismissSplashScreen, 2200);
-
-    // Gắn sự kiện click và touch trực tiếp
-    (function() {
-      var btn = document.getElementById('enter-app-btn');
-      if (btn) {
-        btn.addEventListener('click', dismissSplashScreen);
-        btn.addEventListener('touchend', dismissSplashScreen);
-      }
-      var splash = document.getElementById('bunny-splash-screen');
-      if (splash) {
-        splash.addEventListener('click', function(e) {
-          if (e.target === splash || e.target.id === 'enter-app-btn' || (e.target.closest && e.target.closest('#enter-app-btn'))) {
-            dismissSplashScreen();
-          }
-        });
-      }
-    })();
-  </script>
 
   <div class="app-container">
     <!-- Sidebar Mobile Overlay -->
@@ -112,7 +81,6 @@
     <aside class="sidebar" id="app-sidebar">
       <div class="sidebar-header">
         <div class="sidebar-brand">
-          <div class="logo-badge">🌱</div>
           <div class="brand-text">
             <h1>EcoStudy</h1>
             <p>Learn Smart • Rest Well</p>
@@ -127,26 +95,22 @@
         
         <!-- 1. Tổng quát -->
         <a class="nav-item active" data-tab="dashboard">
-          <span class="icon">📊</span>
           <span>Tổng Quát</span>
         </a>
 
         <!-- 2. Quản lý học tập -->
         <a class="nav-item" data-tab="planner">
-          <span class="icon">📚</span>
           <span>Quản Lý Học Tập</span>
           <span class="nav-badge count" id="nav-active-tasks-count">0</span>
         </a>
 
         <!-- 3. Sức khỏe & Giấc ngủ -->
         <a class="nav-item" data-tab="health">
-          <span class="icon">🌙</span>
           <span>Sức Khỏe & Giấc Ngủ</span>
         </a>
 
         <!-- 4. Báo cáo học tập -->
         <a class="nav-item" data-tab="reports">
-          <span class="icon">📈</span>
           <span>Báo Cáo Học Tập</span>
         </a>
 
@@ -154,7 +118,6 @@
 
         <!-- 5. Cài đặt & Quyền riêng tư -->
         <a class="nav-item" data-tab="settings">
-          <span class="icon">⚙️</span>
           <span>Cài Đặt & Quyền Riêng Tư</span>
         </a>
       </nav>
@@ -162,12 +125,11 @@
       <!-- Sidebar Footer with Onboarding Guide Button & Profile Card -->
       <div class="sidebar-footer">
         <button class="sidebar-guide-btn" id="open-onboarding-btn">
-          <span>💡</span>
           <span>Hướng dẫn sử dụng</span>
         </button>
 
         <div class="profile-card" id="sidebar-profile-card" title="Quản lý tài khoản">
-          <div class="avatar" id="sidebar-avatar">🌱</div>
+          <div class="avatar" id="sidebar-avatar">E</div>
           <div class="profile-info">
             <h4 id="sidebar-user-name">Chưa đăng nhập</h4>
             <p id="sidebar-user-grade">EcoStudy 2.0</p>
@@ -217,7 +179,7 @@
   <div class="drawer-overlay" id="notification-drawer" style="display: none;">
     <div class="drawer-content">
       <div class="modal-header">
-        <h3>🔔 Thông Báo Hệ Thống</h3>
+        <h3>Thông Báo Hệ Thống</h3>
         <button class="modal-close-btn" id="close-drawer-btn">✕</button>
       </div>
       <div class="modal-body" id="drawer-notifications-list" style="overflow-y: auto; flex: 1;">
@@ -225,7 +187,7 @@
       </div>
       <div class="modal-footer" style="justify-content: space-between;">
         <button class="btn btn-secondary btn-sm" id="mark-all-read-btn">Đánh dấu đã đọc tất cả</button>
-        <button class="btn btn-outline btn-sm" id="configure-notifications-btn">⚙️ Cài đặt</button>
+        <button class="btn btn-outline btn-sm" id="configure-notifications-btn">Cài đặt</button>
       </div>
     </div>
   </div>
@@ -238,10 +200,9 @@
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <!-- Excel Library (SheetJS) -->
-  <script src="scripts/xlsx.full.min.js" defer></script>
-
   <!-- Application Entry Scripts -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script type="module" src="scripts/app.js"></script>
 </body>
 </html>
