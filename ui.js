@@ -682,6 +682,158 @@ export const UI = {
     return slots;
   },
 
+  _periodToTimeRange(session, p1, p2) {
+    const pad = n => String(n).padStart(2, '0');
+    const fmt = mins => `${pad(Math.floor(mins / 60))}:${pad(mins % 60)}`;
+    if (session === 'Tối') {
+      return { start: '18:30', end: '20:30' };
+    }
+    const base = session === 'Chiều' ? 13 * 60 : 7 * 60;
+    const startMins = base + (Math.max(1, p1) - 1) * 50;
+    const endMins = base + (Math.max(p1, p2) - 1) * 50 + 45;
+    return { start: fmt(startMins), end: fmt(endMins) };
+  },
+
+  _normalizeFixedSlot(slot) {
+    const s = { ...slot };
+    const start = s.startTime || '07:00';
+    const [sh] = start.split(':').map(Number);
+
+    if (!s.session) {
+      if (sh >= 17) s.session = 'Tối';
+      else if (sh >= 12) s.session = 'Chiều';
+      else s.session = 'Sáng';
+    }
+
+    if (!s.scheduleType) {
+      s.scheduleType = /học thêm|trung tâm|gia sư/i.test(`${s.room || ''} ${s.subject || ''}`)
+        ? 'Học thêm'
+        : 'Lịch trường';
+    }
+
+    if (s.session !== 'Tối' && (!s.periodStart || !s.periodEnd)) {
+      const tietMatch = String(s.khungGio || '').match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
+      if (tietMatch) {
+        s.periodStart = Math.min(5, Math.max(1, parseInt(tietMatch[1], 10)));
+        s.periodEnd = Math.min(5, Math.max(s.periodStart, parseInt(tietMatch[2] || tietMatch[1], 10)));
+      } else {
+        const base = s.session === 'Chiều' ? 13 * 60 : 7 * 60;
+        const [eh, em] = (s.endTime || start).split(':').map(Number);
+        const [, sm] = start.split(':').map(Number);
+        const sMins = sh * 60 + (sm || 0);
+        const eMins = eh * 60 + (em || 0);
+        s.periodStart = Math.min(5, Math.max(1, Math.floor((sMins - base) / 50) + 1));
+        s.periodEnd = Math.min(5, Math.max(s.periodStart, Math.ceil((eMins - base) / 50)));
+      }
+    }
+    return s;
+  },
+
+  _findMatrixOverlaps(slots) {
+    const overlapIndices = new Set();
+    const norm = slots.map(s => this._normalizeFixedSlot(s));
+    const toMins = t => {
+      const [h, m] = String(t || '00:00').split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    };
+    for (let i = 0; i < norm.length; i++) {
+      for (let j = i + 1; j < norm.length; j++) {
+        const a = norm[i], b = norm[j];
+        if (Number(a.dayOfWeek) !== Number(b.dayOfWeek)) continue;
+        const sameSessionPeriod = a.session === b.session && (
+          a.session === 'Tối' ||
+          (a.periodStart <= b.periodEnd && b.periodStart <= a.periodEnd)
+        );
+        const timeOverlap = toMins(a.startTime) < toMins(b.endTime) && toMins(b.startTime) < toMins(a.endTime);
+        if (sameSessionPeriod || timeOverlap) {
+          overlapIndices.add(i);
+          overlapIndices.add(j);
+          if (a.id) overlapIndices.add(a.id);
+          if (b.id) overlapIndices.add(b.id);
+        }
+      }
+    }
+    return overlapIndices;
+  },
+
+  _renderFixedMatrixHTML(rawSlots, { isPreview = false } = {}) {
+    const days = [
+      { dayOfWeek: 2, label: 'Thứ 2' },
+      { dayOfWeek: 3, label: 'Thứ 3' },
+      { dayOfWeek: 4, label: 'Thứ 4' },
+      { dayOfWeek: 5, label: 'Thứ 5' },
+      { dayOfWeek: 6, label: 'Thứ 6' },
+      { dayOfWeek: 7, label: 'Thứ 7' },
+      { dayOfWeek: 8, label: 'Chủ nhật' }
+    ];
+    const rows = [
+      { session: 'Sáng', period: 1, label: 'Tiết 1', showSession: true },
+      { session: 'Sáng', period: 2, label: 'Tiết 2', showSession: false },
+      { session: 'Sáng', period: 3, label: 'Tiết 3', showSession: false },
+      { session: 'Sáng', period: 4, label: 'Tiết 4', showSession: false },
+      { session: 'Sáng', period: 5, label: 'Tiết 5', showSession: false },
+      { session: 'Chiều', period: 1, label: 'Tiết 1', showSession: true },
+      { session: 'Chiều', period: 2, label: 'Tiết 2', showSession: false },
+      { session: 'Chiều', period: 3, label: 'Tiết 3', showSession: false },
+      { session: 'Chiều', period: 4, label: 'Tiết 4', showSession: false },
+      { session: 'Chiều', period: 5, label: 'Tiết 5', showSession: false },
+      { session: 'Tối', period: null, label: 'Ca tối', showSession: true }
+    ];
+
+    const normSlots = rawSlots.map((s, idx) => ({ ...this._normalizeFixedSlot(s), _idx: idx }));
+    const overlaps = this._findMatrixOverlaps(normSlots);
+    const isEmpty = normSlots.length === 0 && !isPreview;
+
+    return `
+      <div class="tkb-matrix-wrap" style="${isEmpty ? 'opacity:0.45;' : ''}">
+        <table class="tkb-matrix-table">
+          <thead>
+            <tr>
+              <th style="width:115px;">Buổi / Tiết</th>
+              ${days.map(d => `<th>${d.label}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(r => `
+              <tr>
+                <td class="tkb-axis-col">
+                  ${r.showSession ? `<div class="tkb-session-badge">${r.session}</div>` : ''}
+                  <div>${r.label}</div>
+                </td>
+                ${days.map(d => {
+                  const cellSlots = normSlots.filter(s => {
+                    if (Number(s.dayOfWeek) !== d.dayOfWeek) return false;
+                    if (s.session !== r.session) return false;
+                    if (r.session === 'Tối') return true;
+                    return r.period >= s.periodStart && r.period <= s.periodEnd;
+                  });
+
+                  return `
+                    <td class="tkb-matrix-cell ${!isPreview ? 'tkb-empty-cell-clickable' : ''}"
+                        data-day="${d.dayOfWeek}" data-session="${r.session}" data-period="${r.period || ''}">
+                      ${cellSlots.map(slot => {
+                        const hasOverlap = overlaps.has(slot._idx) || (slot.id && overlaps.has(slot.id));
+                        const typeClass = slot.scheduleType === 'Học thêm' ? 'tkb-cell-extra' : 'tkb-cell-school';
+                        const timeOrTiet = slot.khungGio || `${slot.startTime}-${slot.endTime}`;
+                        return `
+                          <div class="tkb-slot-pill ${typeClass} ${hasOverlap ? 'tkb-cell-conflict' : ''} ${!isPreview ? 'fixed-slot-clickable' : ''}"
+                               data-slot-id="${slot.id || ''}" title="${slot.subject} (${slot.scheduleType}) - ${timeOrTiet}">
+                            <div style="font-weight:800;">${slot.subject}</div>
+                            <div style="font-size:0.68rem;opacity:0.85;">${timeOrTiet}${slot.room ? ` · ${slot.room}` : ''}</div>
+                          </div>
+                        `;
+                      }).join('')}
+                    </td>
+                  `;
+                }).join('')}
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  },
+
   parseTimetableFile(file, isFixed) {
     const isExcel = /\.(xlsx|xls)$/i.test(file.name) ||
       file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
@@ -695,30 +847,109 @@ export const UI = {
         return;
       }
 
-      reader.onload = (e) =>{
+      reader.onload = (e) => {
         try {
           const data = new Uint8Array(e.target.result);
           const workbook = window.XLSX.read(data, { type: 'array', codepage: 65001 });
           let allSlots = [];
 
-          workbook.SheetNames.forEach(sheetName =>{
-            const sheet = workbook.Sheets[sheetName];
-            const rows = window.XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-            const extracted = this._extractSlotsFromRows(rows, isFixed);
-            allSlots = allSlots.concat(extracted);
-          });
+          const targetSheetName = workbook.SheetNames.includes('Nhap_Lich_Hoc')
+            ? 'Nhap_Lich_Hoc'
+            : workbook.SheetNames[0];
+
+          const sheet = workbook.Sheets[targetSheetName];
+          const rows = window.XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+
+          let headerIdx = -1;
+          let colMap = {};
+          for (let r = 0; r < Math.min(rows.length, 10); r++) {
+            const row = (rows[r] || []).map(c => String(c || '').trim().toLowerCase());
+            const thuIdx = row.findIndex(c => c === 'thu' || c === 'thứ');
+            const monIdx = row.findIndex(c => c === 'mon_hoc' || c === 'môn học' || c === 'mon hoc');
+            if (thuIdx !== -1 && monIdx !== -1) {
+              headerIdx = r;
+              colMap = {
+                thu: thuIdx,
+                buoi: row.findIndex(c => c === 'buoi' || c === 'buổi'),
+                khung: row.findIndex(c => c.includes('khung_gio') || c.includes('tiết') || c.includes('giờ')),
+                mon: monIdx,
+                loai: row.findIndex(c => c === 'loai_lich' || c === 'loại lịch'),
+                ghiChu: row.findIndex(c => c === 'ghi_chu' || c === 'ghi chú')
+              };
+              break;
+            }
+          }
+
+          if (headerIdx !== -1) {
+            for (let r = headerIdx + 1; r < rows.length; r++) {
+              const row = rows[r] || [];
+              const subject = String(row[colMap.mon] || '').trim();
+              if (!subject) continue;
+
+              const day = this._parseDayValue(row[colMap.thu]) || 2;
+              const rawBuoi = colMap.buoi !== -1 ? String(row[colMap.buoi] || '').trim() : '';
+              const khungGio = colMap.khung !== -1 ? String(row[colMap.khung] || '').trim() : '';
+              const rawLoai = colMap.loai !== -1 ? String(row[colMap.loai] || '').trim() : '';
+              const room = colMap.ghiChu !== -1 ? String(row[colMap.ghiChu] || '').trim() : '';
+
+              let session = 'Sáng';
+              if (/chiều/i.test(rawBuoi)) session = 'Chiều';
+              else if (/tối/i.test(rawBuoi)) session = 'Tối';
+
+              let periodStart = null;
+              let periodEnd = null;
+              let startTime = '07:00';
+              let endTime = '07:45';
+
+              const tietMatch = khungGio.match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
+              if (tietMatch) {
+                periodStart = Math.min(5, Math.max(1, parseInt(tietMatch[1], 10)));
+                periodEnd = Math.min(5, Math.max(periodStart, parseInt(tietMatch[2] || tietMatch[1], 10)));
+                const t = this._periodToTimeRange(session, periodStart, periodEnd);
+                startTime = t.start;
+                endTime = t.end;
+              } else {
+                const parsedTime = this._parseTimeRange(khungGio, true);
+                startTime = parsedTime.start;
+                endTime = parsedTime.end;
+                if (!rawBuoi) {
+                  const [h] = startTime.split(':').map(Number);
+                  if (h >= 17) session = 'Tối';
+                  else if (h >= 12) session = 'Chiều';
+                }
+              }
+
+              const scheduleType = /học thêm/i.test(rawLoai) ? 'Học thêm' : 'Lịch trường';
+
+              allSlots.push(this._normalizeFixedSlot({
+                dayOfWeek: day,
+                session,
+                periodStart,
+                periodEnd,
+                startTime,
+                endTime,
+                khungGio: khungGio || (session === 'Tối' ? `${startTime}-${endTime}` : `Tiết ${periodStart || 1}`),
+                subject,
+                scheduleType,
+                room,
+                isFixed: true
+              }));
+            }
+          } else {
+            allSlots = this._extractSlotsFromRows(rows, isFixed).map(s => this._normalizeFixedSlot(s));
+          }
 
           if (allSlots.length === 0) {
             this.showToast(`Không tìm thấy dữ liệu thời khóa biểu hợp lệ trong file "${file.name}".`, 'warning');
           }
-          this.showTimetableReviewModal(allSlots, isFixed, file.name, null);
+          this.showTimetableReviewModal(allSlots, isFixed, file.name);
         } catch (err) {
           console.error('Excel parse error:', err);
           this.showToast(`Lỗi đọc file Excel "${file.name}": ${err.message}`, 'error');
         }
       };
 
-      reader.onerror = () =>{
+      reader.onerror = () => {
         this.showToast(`Không thể đọc file "${file.name}".`, 'error');
       };
 
@@ -726,277 +957,103 @@ export const UI = {
       return;
     }
 
-    reader.onload = (e) =>{
+    reader.onload = (e) => {
       let text = e.target.result || '';
-      if (text.charCodeAt(0) === 0xFEFF) {
-        text = text.slice(1);
-      }
+      if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
       text = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
 
       const slots = [];
-
       try {
         const parsed = JSON.parse(text);
         const items = Array.isArray(parsed) ? parsed : (parsed.timetable || parsed.slots || []);
-        items.forEach(item =>{
+        items.forEach(item => {
           const sub = (item.subject || item.title || item.name || '').trim();
           if (sub) {
-            slots.push({
+            slots.push(this._normalizeFixedSlot({
               dayOfWeek: Number(item.dayOfWeek || item.day || 2),
-              startTime: item.startTime || item.start || (isFixed ? "07:30" : "19:30"),
-              endTime: item.endTime || item.end || (isFixed ? "09:00" : "21:00"),
+              startTime: item.startTime || item.start || "07:30",
+              endTime: item.endTime || item.end || "09:00",
               subject: sub,
               room: item.room || "",
-              isFixed:!!isFixed
-            });
+              scheduleType: item.scheduleType || "Lịch trường",
+              isFixed: true
+            }));
           }
         });
-        if (slots.length >0) {
-          this.showTimetableReviewModal(slots, isFixed, file.name, null);
+        if (slots.length > 0) {
+          this.showTimetableReviewModal(slots, isFixed, file.name);
           return;
         }
       } catch (err) {}
 
-      // Phân tích văn bản CSV / TSV / dòng
-      const lines = text.split(/\r?\n/).map(l =>l.trim()).filter(Boolean);
-      const rows = lines.map(l =>l.split(/[,;\t|]/).map(p =>p.trim()));
-      const extracted = this._extractSlotsFromRows(rows, isFixed);
-
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const rows = lines.map(l => l.split(/[,;\t|]/).map(p => p.trim()));
+      const extracted = this._extractSlotsFromRows(rows, isFixed).map(s => this._normalizeFixedSlot(s));
       if (extracted.length === 0) {
         this.showToast(`Không tìm thấy dòng dữ liệu hợp lệ trong file "${file.name}".`, 'warning');
       }
-
-      this.showTimetableReviewModal(extracted, isFixed, file.name, null);
+      this.showTimetableReviewModal(extracted, isFixed, file.name);
     };
 
-    reader.onerror = () =>{
+    reader.onerror = () => {
       this.showToast(`Không thể đọc file "${file.name}".`, 'error');
     };
-
     reader.readAsText(file, 'UTF-8');
   },
 
-  parseTimetableImage(file, isFixed) {
-    const statusBox = document.querySelector(isFixed ? '#ai-fixed-status' : '#ai-other-status');
-    if (statusBox) {
-      statusBox.style.display = 'block';
-      statusBox.textContent = 'Đang tải và nhận diện nội dung từ ảnh...';
-    }
-
-    const reader = new FileReader();
-    reader.onload = async (e) =>{
-      const imageUrl = e.target.result;
-      let slots = [];
-
-      try {
-        if (typeof window.Tesseract!== 'undefined') {
-          const result = await window.Tesseract.recognize(imageUrl, 'vie+eng');
-          const rawText = result?.data?.text || '';
-          const lines = rawText.split(/\r?\n/).map(l =>l.trim()).filter(l =>l.length >= 2);
-
-          let currentDay = 2;
-          lines.forEach(line =>{
-            const detectedDay = this._parseDayValue(line);
-            if (detectedDay!== null && line.length <= 20) {
-              currentDay = detectedDay;
-              return;
-            }
-            const timeInfo = this._parseTimeRange(line, isFixed);
-            const lineDay = detectedDay!== null ? detectedDay : currentDay;
-
-            // Split multiple items on the same line if separated by | or ;
-            const segments = line.split(/[|;]/).map(s =>s.trim()).filter(Boolean);
-            segments.forEach(seg =>{
-              let cleanSub = seg
-                .replace(/^(thứ\s*[2-7]|chủ\s*nhật|cn|t[2-7])\s*[:\-–]?\s*/i, '')
-                .replace(/\b([01]?\d|2[0-3])[:h]([0-5]\d)\s*[-~–]?\s*(([01]?\d|2[0-3])[:h]([0-5]\d))?\b/gi, '')
-                .replace(/tiết\s*\d+(?:\s*[-~–]\s*\d+)?\s*[:\-–]?\s*/i, '')
-                .trim();
-
-              if (cleanSub.length >= 2) {
-                slots.push({
-                  dayOfWeek: lineDay,
-                  startTime: timeInfo.start,
-                  endTime: timeInfo.end,
-                  subject: cleanSub,
-                  room: "",
-                  isFixed:!!isFixed
-                });
-              }
-            });
-          });
-        }
-      } catch (err) {
-        console.warn('OCR error:', err);
-      } finally {
-        if (statusBox) statusBox.style.display = 'none';
-      }
-
-      if (slots.length === 0) {
-        this.showToast('Không thể tự động tách chữ từ ảnh này. Vui lòng xem ảnh đối chiếu và nhập các mục trực tiếp.', 'warning');
-      }
-
-      this.showTimetableReviewModal(slots, isFixed, file.name, imageUrl);
-    };
-    reader.readAsDataURL(file);
-  },
-
-  showTimetableReviewModal(initialSlots, isFixed, fileName, imagePreviewUrl = null) {
+  showTimetableReviewModal(initialSlots, isFixed, fileName) {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
-    const targetName = isFixed ? "Lịch học cố định" : "Thời khóa biểu các hoạt động khác";
-    let workingSlots = Array.isArray(initialSlots) && initialSlots.length >0
-      ? JSON.parse(JSON.stringify(initialSlots))
-      : [{
-          dayOfWeek: 2,
-          startTime: isFixed ? "07:30" : "19:30",
-          endTime: isFixed ? "11:30" : "21:00",
-          subject: "",
-          room: isFixed ? "Phòng học" : "",
-          isFixed:!!isFixed
-        }];
-
-    const renderRows = () =>{
-      const tbody = container.querySelector('#preview-table-tbody');
-      if (!tbody) return;
-      tbody.innerHTML = workingSlots.map((slot, idx) =>`
-        <tr data-index="${idx}">
-          <td style="padding:0.4rem;">
-            <select class="form-control review-day" style="font-size:0.85rem;padding:0.35rem 0.5rem;min-height:38px;">
-              <option value="2" ${Number(slot.dayOfWeek) === 2 ? 'selected' : ''}>Thứ 2</option>
-              <option value="3" ${Number(slot.dayOfWeek) === 3 ? 'selected' : ''}>Thứ 3</option>
-              <option value="4" ${Number(slot.dayOfWeek) === 4 ? 'selected' : ''}>Thứ 4</option>
-              <option value="5" ${Number(slot.dayOfWeek) === 5 ? 'selected' : ''}>Thứ 5</option>
-              <option value="6" ${Number(slot.dayOfWeek) === 6 ? 'selected' : ''}>Thứ 6</option>
-              <option value="7" ${Number(slot.dayOfWeek) === 7 ? 'selected' : ''}>Thứ 7</option>
-              <option value="8" ${Number(slot.dayOfWeek) === 8 ? 'selected' : ''}>Chủ Nhật</option>
-            </select>
-          </td>
-          <td style="padding:0.4rem;">
-            <input type="time" class="form-control review-start" value="${slot.startTime || (isFixed ? '07:30' : '19:30')}" style="font-size:0.85rem;padding:0.35rem 0.5rem;min-height:38px;">
-          </td>
-          <td style="padding:0.4rem;">
-            <input type="time" class="form-control review-end" value="${slot.endTime || (isFixed ? '11:30' : '21:00')}" style="font-size:0.85rem;padding:0.35rem 0.5rem;min-height:38px;">
-          </td>
-          <td style="padding:0.4rem;">
-            <input type="text" class="form-control review-subject" placeholder="Tên môn học / Nhiệm vụ" value="${(slot.subject || '').replace(/"/g, '&quot;')}" style="font-size:0.85rem;padding:0.35rem 0.5rem;min-height:38px;min-width:140px;">
-          </td>
-          <td style="padding:0.4rem;">
-            <input type="text" class="form-control review-room" placeholder="Phòng / Ghi chú" value="${(slot.room || '').replace(/"/g, '&quot;')}" style="font-size:0.85rem;padding:0.35rem 0.5rem;min-height:38px;min-width:100px;">
-          </td>
-          <td style="padding:0.4rem;text-align:center;">
-            <button class="btn btn-outline btn-sm btn-delete-row" data-index="${idx}" title="Xóa dòng này" style="color:#ef4444;border-color:#fca5a5;padding:0.3rem 0.6rem;min-height:38px;">
-              Xóa
-            </button>
-          </td>
-        </tr>
-      `).join('');
-
-      tbody.querySelectorAll('.btn-delete-row').forEach(btn =>{
-        btn.onclick = (e) =>{
-          syncCurrentRowsToWorkingSlots();
-          const delIdx = parseInt(e.currentTarget.getAttribute('data-index'), 10);
-          if (workingSlots.length <= 1) {
-            UI.showToast('Cần ít nhất một dòng nhiệm vụ!', 'warning');
-            return;
-          }
-          workingSlots.splice(delIdx, 1);
-          renderRows();
-        };
-      });
-    };
-
-    const syncCurrentRowsToWorkingSlots = () =>{
-      const rows = container.querySelectorAll('#preview-table-tbody tr');
-      workingSlots = Array.from(rows).map(tr =>{
-        const day = parseInt(tr.querySelector('.review-day')?.value || '2', 10);
-        const start = tr.querySelector('.review-start')?.value || (isFixed ? '07:30' : '19:30');
-        const end = tr.querySelector('.review-end')?.value || (isFixed ? '11:30' : '21:00');
-        const subject = tr.querySelector('.review-subject')?.value?.trim() || '';
-        const room = tr.querySelector('.review-room')?.value?.trim() || '';
-        return {
-          dayOfWeek: day,
-          startTime: start,
-          endTime: end,
-          subject: subject,
-          room: room,
-          isFixed:!!isFixed
-        };
-      });
-    };
+    const workingSlots = Array.isArray(initialSlots) ? initialSlots.map(s => this._normalizeFixedSlot(s)) : [];
+    const overlaps = this._findMatrixOverlaps(workingSlots);
 
     container.innerHTML = `
       <div class="modal-overlay">
-        <div class="modal-content" style="max-width: 780px; width: 95%;">
+        <div class="modal-content spacious-modal" style="max-width:960px;width:95%;">
           <div class="modal-header">
-            <div>
-              <h3 style="display:flex;align-items:center;gap:0.4rem;">
-                Xem Trước & Chỉnh Sửa: ${targetName}
-              </h3>
-              <p style="font-size:0.8rem;color:var(--text-muted);margin-top:2px;">
-                Nguồn: <strong>${fileName}</strong>. Bạn có thể sửa trực tiếp mọi thông tin trước khi lưu.
-              </p>
-            </div>
+            <h3>Xem Trước Thời Khóa Biểu (Thứ 2 – Chủ Nhật)</h3>
             <button class="modal-close-btn" id="close-review-modal">✕</button>
           </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <div style="font-size:0.85rem;color:var(--text-secondary);">
+                Đã đọc <strong>${workingSlots.length}</strong> mục từ file <strong>${fileName}</strong>.
+              </div>
+              <div style="display:flex;gap:0.5rem;font-size:0.75rem;">
+                <span class="badge" style="background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7;">Lịch trường</span>
+                <span class="badge" style="background:#eff6ff;color:#1e40af;border:1px solid #93c5fd;">Học thêm</span>
+              </div>
+            </div>
 
-          <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;max-height:calc(85vh - 120px);overflow-y:auto;">
-            ${imagePreviewUrl ? `
-              <div style="background:var(--surface-muted);padding:0.75rem;border-radius:var(--radius-sm);text-align:center;">
-                <div style="font-size:0.78rem;font-weight:700;color:var(--text-muted);margin-bottom:0.5rem;text-align:left;">
-                   Ảnh gốc vừa tải lên (đối chiếu trực tiếp với bảng bên dưới):
-                </div>
-                <img src="${imagePreviewUrl}" alt="Ảnh thời khóa biểu" style="max-height:180px;max-width:100%;object-fit:contain;border-radius:var(--radius-sm);border:1px solid var(--border-light);" />
+            ${overlaps.size > 0 ? `
+              <div style="padding:0.75rem 1rem;border-radius:12px;background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;font-size:0.85rem;font-weight:700;">
+                Cảnh báo: Phát hiện có môn học bị trùng tiết hoặc trùng khung giờ (đang được tô đỏ trên lưới bên dưới).
               </div>
             ` : ''}
 
-            <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:0.65rem 0.85rem;border-radius:var(--radius-sm);font-size:0.82rem;color:#166534;line-height:1.5;">
-               <strong>Kiểm tra & chỉnh sửa dữ liệu:</strong>Toàn bộ tiếng Việt được giữ nguyên định dạng chuẩn UTF-8. Bạn có thể sửa tên môn, giờ học, bấm <strong>Thêm dòng mới</strong>hoặc <strong>Xóa</strong>dòng thừa trước khi lưu.
-            </div>
+            ${this._renderFixedMatrixHTML(workingSlots, { isPreview: true })}
 
-            <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--border-light);border-radius:var(--radius-sm);">
-              <table style="width:100%;border-collapse:collapse;font-size:0.85rem;background:#ffffff;">
-                <thead style="background:var(--surface-muted);border-bottom:1px solid var(--border-light);">
-                  <tr>
-                    <th style="padding:0.5rem 0.4rem;text-align:left;min-width:95px;">Thứ</th>
-                    <th style="padding:0.5rem 0.4rem;text-align:left;min-width:105px;">Bắt đầu</th>
-                    <th style="padding:0.5rem 0.4rem;text-align:left;min-width:105px;">Kết thúc</th>
-                    <th style="padding:0.5rem 0.4rem;text-align:left;min-width:150px;">Tên Môn / Nhiệm Vụ</th>
-                    <th style="padding:0.5rem 0.4rem;text-align:left;min-width:110px;">Phòng / Ghi chú</th>
-                    <th style="padding:0.5rem 0.4rem;text-align:center;width:48px;">Xóa</th>
-                  </tr>
-                </thead>
-                <tbody id="preview-table-tbody"></tbody>
-              </table>
-            </div>
-
-            <div>
-              <button class="btn btn-outline btn-sm" id="btn-add-preview-row" style="font-weight:700;">
-                 Thêm dòng mới
-              </button>
-            </div>
-
-            <div style="background:var(--surface-muted);padding:0.85rem;border-radius:var(--radius-sm);margin-top:0.25rem;">
+            <div style="background:var(--surface-muted);padding:0.85rem;border-radius:12px;">
               <div style="font-size:0.85rem;font-weight:700;color:var(--text-main);margin-bottom:0.5rem;">
                 Phương thức áp dụng vào thời khóa biểu:
               </div>
               <div style="display:flex;flex-direction:column;gap:0.4rem;font-size:0.85rem;">
                 <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
                   <input type="radio" name="saveMode" value="replace" checked>
-                  <span> <strong>Thay thế toàn bộ</strong>thời khóa biểu hiện tại (xóa ca cũ để cập nhật lịch mới)</span>
+                  <span><strong>Thay thế toàn bộ</strong> lịch học cố định hiện tại</span>
                 </label>
                 <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
                   <input type="radio" name="saveMode" value="append">
-                  <span> <strong>Cộng thêm vào</strong>thời khóa biểu hiện tại (giữ nguyên các ca đã có)</span>
+                  <span><strong>Cộng thêm vào</strong> lịch học cố định hiện tại</span>
                 </label>
               </div>
             </div>
 
-            <div style="display:flex;gap:0.75rem;justify-content:flex-end;margin-top:0.5rem;flex-wrap:wrap;">
+            <div style="display:flex;gap:0.75rem;justify-content:flex-end;flex-wrap:wrap;">
               <button class="btn btn-secondary" id="btn-cancel-preview">Hủy Bỏ</button>
-              <button class="btn btn-primary" id="btn-confirm-save-preview">
-                 Xác Nhận & Lưu Vào Thời Khóa Biểu
+              <button class="btn btn-primary" id="btn-confirm-save-preview" ${workingSlots.length === 0 ? 'disabled' : ''}>
+                Lưu Vào Thời Khóa Biểu
               </button>
             </div>
           </div>
@@ -1004,38 +1061,14 @@ export const UI = {
       </div>
     `;
 
-    renderRows();
-
-    container.querySelector('#close-review-modal').onclick = () =>{ container.innerHTML = ''; };
-    container.querySelector('#btn-cancel-preview').onclick = () =>{ container.innerHTML = ''; };
-
-    container.querySelector('#btn-add-preview-row').onclick = () =>{
-      syncCurrentRowsToWorkingSlots();
-      workingSlots.push({
-        dayOfWeek: 2,
-        startTime: isFixed ? "07:30" : "19:30",
-        endTime: isFixed ? "11:30" : "21:00",
-        subject: "",
-        room: isFixed ? "Phòng học" : "",
-        isFixed:!!isFixed
-      });
-      renderRows();
-    };
-
-    container.querySelector('#btn-confirm-save-preview').onclick = () =>{
-      syncCurrentRowsToWorkingSlots();
-      const validSlots = workingSlots.filter(s =>s.subject && s.subject.trim().length >0);
-      if (validSlots.length === 0) {
-        UI.showToast('Vui lòng điền tên môn học / nhiệm vụ cho ít nhất 1 ca!', 'error');
-        return;
-      }
-
+    container.querySelector('#close-review-modal').onclick = () => { container.innerHTML = ''; };
+    container.querySelector('#btn-cancel-preview').onclick = () => { container.innerHTML = ''; };
+    container.querySelector('#btn-confirm-save-preview').onclick = () => {
+      if (workingSlots.length === 0) return;
       const saveMode = container.querySelector('input[name="saveMode"]:checked')?.value || 'replace';
-      store.setTimetableSlots(validSlots, isFixed, saveMode);
+      store.setTimetableSlots(workingSlots, true, saveMode);
       container.innerHTML = '';
-      UI.showToast(saveMode === 'replace'
-        ? `Đã thay thế toàn bộ ${targetName} với ${validSlots.length} ca!`
-        : `Đã cộng thêm ${validSlots.length} ca vào ${targetName}!`, 'success');
+      UI.showToast(`Đã lưu ${workingSlots.length} mục vào Lịch học cố định!`, 'success');
       UI.render();
     };
   },
@@ -1110,6 +1143,14 @@ export const UI = {
     if (btnNavRep) {
       btnNavRep.addEventListener('click', () =>{
         this.switchTab('reports');
+      });
+    }
+
+    // Shortcut: Báo cáo sức khỏe -> chuyển thẳng tab Sức khỏe & Giấc ngủ
+    const btnNavHealth = document.getElementById('topbar-nav-health');
+    if (btnNavHealth) {
+      btnNavHealth.addEventListener('click', () =>{
+        this.switchTab('health');
       });
     }
   },
@@ -1455,26 +1496,72 @@ export const UI = {
     sleepDurationHours = parseFloat(sleepDurationHours.toFixed(1));
     const isSleepAdequate = sleepDurationHours >= 7.0;
 
+    const currentHour = new Date().getHours();
+    const timeGreeting = (currentHour >= 5 && currentHour < 12)
+      ? 'Chào buổi sáng! Một khởi đầu nhẹ nhàng sẽ giúp bạn học tập thật hiệu quả.'
+      : (currentHour >= 12 && currentHour < 18)
+        ? 'Chào buổi chiều! Đừng quên uống nước và giữ nhịp học đều đặn nhé.'
+        : 'Buổi tối rồi! Học tập vừa sức và nhớ đi ngủ đúng giờ để bảo vệ sức khỏe nha.';
+
+    const bunnyMood = (!isLowEnergy && activeTasks.length === 0)
+      ? 'celebrating'
+      : (isLowEnergy ? 'relaxed' : 'energetic');
+
+    const getSubjectPastelStyle = (subj) => {
+      const palettes = [
+        'background:#d1fae5;color:#065f46;border-color:#a7f3d0;',
+        'background:#e0f2fe;color:#0369a1;border-color:#bae6fd;',
+        'background:#fef3c7;color:#92400e;border-color:#fde68a;',
+        'background:#fce7f3;color:#9d174d;border-color:#fbcfe8;'
+      ];
+      const str = String(subj || 'Môn học');
+      let hash = 0;
+      for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) % palettes.length;
+      return palettes[Math.abs(hash) % palettes.length];
+    };
+
+    const bunnyEyesAndMouthSvg = bunnyMood === 'celebrating'
+      ? `
+        <path d="M 55,88 Q 62,80 69,88" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
+        <path d="M 91,88 Q 98,80 105,88" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="48" cy="100" r="10" fill="#fda4af" opacity="0.75"/>
+        <circle cx="112" cy="100" r="10" fill="#fda4af" opacity="0.75"/>
+        <polygon points="80,96 76,92 84,92" fill="#f43f5e"/>
+        <path d="M 73,99 Q 80,108 87,99 Z" fill="#fb7185" stroke="#e11d48" stroke-width="1.5"/>
+      `
+      : bunnyMood === 'relaxed'
+        ? `
+          <path d="M 55,89 Q 62,93 69,89" fill="none" stroke="#334155" stroke-width="2.5" stroke-linecap="round"/>
+          <path d="M 91,89 Q 98,93 105,89" fill="none" stroke="#334155" stroke-width="2.5" stroke-linecap="round"/>
+          <circle cx="50" cy="101" r="8" fill="#fca5a5" opacity="0.5"/>
+          <circle cx="110" cy="101" r="8" fill="#fca5a5" opacity="0.5"/>
+          <polygon points="80,96 76,92 84,92" fill="#f43f5e"/>
+          <ellipse cx="80" cy="103" rx="4.5" ry="5.5" fill="#fda4af" stroke="#e11d48" stroke-width="1.5"/>
+        `
+        : `
+          <circle cx="62" cy="88" r="5.5" fill="#1e293b"/>
+          <circle cx="64" cy="85.5" r="2" fill="#ffffff"/>
+          <circle cx="98" cy="88" r="5.5" fill="#1e293b"/>
+          <circle cx="100" cy="85.5" r="2" fill="#ffffff"/>
+          <circle cx="50" cy="102" r="9" fill="#fca5a5" opacity="0.65"/>
+          <circle cx="110" cy="102" r="9" fill="#fca5a5" opacity="0.65"/>
+          <polygon points="80,97 76,93 84,93" fill="#f43f5e"/>
+          <path d="M 74,99 Q 80,105 86,99" fill="none" stroke="#e11d48" stroke-width="2.2" stroke-linecap="round"/>
+        `;
+
     container.innerHTML = `
       <div class="dashboard-view" style="display:flex;flex-direction:column;gap:1.75rem;">
 
         <!-- 1. KHUNG CON THỎ DỄ THƯƠNG NHẮC NHỞ HỌC TẬP VÀ SỨC KHỎE (THAY THẾ CHATBOT) -->
-        <div class="bunny-companion-card" id="bunny-companion-widget">
+        <div class="bunny-companion-card" id="bunny-companion-widget" style="border-radius:20px;">
           <div class="bunny-companion-avatar">
             <svg viewBox="0 0 160 160" width="96" height="96" xmlns="http://www.w3.org/2000/svg">
               <ellipse cx="54" cy="40" rx="14" ry="32" fill="#ffffff" stroke="#f9a8d4" stroke-width="2"/>
               <ellipse cx="54" cy="42" rx="7" ry="22" fill="#fbcfe8"/>
               <ellipse cx="106" cy="40" rx="14" ry="32" fill="#ffffff" stroke="#f9a8d4" stroke-width="2"/>
               <ellipse cx="106" cy="42" rx="7" ry="22" fill="#fbcfe8"/>
-              <circle cx="80" cy="92" r="48" fill="#ffffff" stroke="#fbcfe8" stroke-width="2"/>
-              <circle cx="50" cy="102" r="9" fill="#fca5a5" opacity="0.6"/>
-              <circle cx="110" cy="102" r="9" fill="#fca5a5" opacity="0.6"/>
-              <circle cx="62" cy="88" r="5" fill="#1e293b"/>
-              <circle cx="64" cy="86" r="1.8" fill="#ffffff"/>
-              <circle cx="98" cy="88" r="5" fill="#1e293b"/>
-              <circle cx="100" cy="86" r="1.8" fill="#ffffff"/>
-              <polygon points="80,97 76,93 84,93" fill="#f43f5e"/>
-              <path d="M 76,99 Q 80,103 84,99" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="80" cy="92" r="48" fill="${bunnyMood === 'relaxed' ? '#fefce8' : '#ffffff'}" stroke="#fbcfe8" stroke-width="2"/>
+              ${bunnyEyesAndMouthSvg}
               <circle cx="68" cy="126" r="8" fill="#ffffff" stroke="#fbcfe8" stroke-width="1.5"/>
               <circle cx="92" cy="126" r="8" fill="#ffffff" stroke="#fbcfe8" stroke-width="1.5"/>
               <path d="M 80,126 Q 80,112 80,108" stroke="#10b981" stroke-width="3" stroke-linecap="round"/>
@@ -1483,22 +1570,28 @@ export const UI = {
             </svg>
           </div>
 
-          <div class="bunny-speech-bubble">
+          <div class="bunny-speech-bubble" style="border-radius:18px;">
             <div class="bunny-speech-header">
               <span class="bunny-speech-name">Thỏ Trắng EcoStudy</span>
               <span class="badge ${isLowEnergy ? 'badge-warning' : 'badge-success'}">
-                ${isLowEnergy ? ' Chế độ Ít năng lượng' : ' Chế độ Năng lượng tốt'}
+                ${isLowEnergy ? 'Chế độ Ít năng lượng' : 'Chế độ Năng lượng tốt'}
               </span>
             </div>
             
+            <div style="font-size:0.84rem;color:#047857;font-weight:600;margin-bottom:0.45rem;">
+              ${timeGreeting}
+            </div>
+
             <div class="bunny-speech-message" id="bunny-speech-content">
               ${!isLowEnergy ? `
                 ${activeTasks.length >0 ? `
                   <p>Hôm nay có những hoạt động, bài tập cần giải quyết:</p>
                   <ul style="margin:0.4rem 0 0.4rem 1.25rem;padding:0;">
                     ${activeTasks.slice(0, 5).map(t =>`
-                      <li style="margin-bottom:0.25rem;">
-                        <strong>${t.title}</strong>(${t.subject || 'Môn học'} - ${t.estimatedMinutes || 45} phút)
+                      <li style="margin-bottom:0.35rem;">
+                        <strong>${t.title}</strong>
+                        <span class="subject-pastel-badge" style="margin-left:4px;${getSubjectPastelStyle(t.subject)}">${t.subject || 'Môn học'}</span>
+                        <span style="font-size:0.82rem;color:var(--text-muted);margin-left:4px;">${t.estimatedMinutes || 45} phút</span>
                         ${this.getDeadlineProximityClass(t.deadline) === 'deadline-urgent' ? '<span class="badge badge-alert" style="margin-left:4px;font-size:0.68rem;">Gấp</span>' : ''}
                       </li>
                     `).join('')}
@@ -1558,25 +1651,23 @@ export const UI = {
         <!-- 3. HAI KHUNG THỜI KHÓA BIỂU -->
         <div id="timetable-section" style="display:flex;flex-direction:column;gap:2rem;">
           
-          <!-- THỜI KHÓA BIỂU 1: LỊCH HỌC CỐ ĐỊNH (Ở TRƯỜNG & HỌC THÊM) - ĐƯỢC ĐẶT LÊN TRÊN -->
-          <div class="card" style="border-top:4px solid #0284c7;">
+          <!-- THỜI KHÓA BIỂU 1: LỊCH HỌC CỐ ĐỊNH (DẠNG LƯỚI MA TRẬN) -->
+          <div class="card" style="border-top:4px solid #10b981;">
             <div class="card-header" style="flex-wrap:wrap;gap:1rem;">
               <div>
-                <h3 style="display:flex;align-items:center;gap:0.5rem;color:#0369a1;">
+                <h3 style="color:#047857;">
                   Thời Khóa Biểu: Lịch Học Cố Định
                 </h3>
-                <p>Lịch học cố định ở trường và các lịch học thêm chính khóa (Bấm vào ô để sửa/xóa)</p>
+                <p>Bấm trực tiếp vào bất kỳ ô nào trên lưới để thêm nhanh, sửa hoặc xóa môn học</p>
               </div>
 
-              <!-- Toolbar đầy đủ: Nhập ảnh, Nhập file dữ liệu, Thêm ca học, Xóa ca học -->
               <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                <input type="file" id="ai-fixed-img-input" accept="image/*" style="display:none;">
-                <button class="btn btn-secondary btn-sm" id="btn-upload-fixed-image" title="Nhập ảnh thời khóa biểu cố định">
-                  Nhập Ảnh TKB
-                </button>
+                <a href="EcoStudy_TKB_Mau-v2.xlsx" download="EcoStudy_TKB_Mau-v2.xlsx" class="btn btn-outline btn-sm" style="text-decoration:none;">
+                  Tải file Excel mẫu
+                </a>
 
                 <input type="file" id="ai-fixed-file-input" accept=".csv,.xlsx,.xls,.txt,.json" style="display:none;">
-                <button class="btn btn-secondary btn-sm" id="btn-upload-fixed-file" title="Nhập file dữ liệu Excel/CSV/JSON">
+                <button class="btn btn-secondary btn-sm" id="btn-upload-fixed-file" title="Nhập file dữ liệu Excel (.xlsx)">
                   Nhập File Dữ Liệu
                 </button>
 
@@ -1590,44 +1681,26 @@ export const UI = {
               </div>
             </div>
 
-            <!-- Status indicator for Fixed Class AI upload -->
-            <div id="ai-fixed-status" style="display:none;margin:0.5rem 0;padding:0.6rem 0.9rem;border-radius:var(--radius-sm);background:#e0f2fe;color:#0369a1;font-size:0.85rem;font-weight:600;">
-               AI đang quét ảnh/file và trích xuất lịch học cố định...
+            <!-- Legend -->
+            <div style="display:flex;gap:0.6rem;font-size:0.75rem;align-items:center;flex-wrap:wrap;margin:0.35rem 0;">
+              <span class="badge" style="background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7;">Lịch trường</span>
+              <span class="badge" style="background:#eff6ff;color:#1e40af;border:1px solid #93c5fd;">Học thêm</span>
             </div>
 
-            <!-- Weekly 7-column timetable grid with mobile scroll wrapper -->
-            <div class="timetable-scroll-wrapper">
-              <div class="weekly-timetable-grid" style="display:grid;grid-template-columns:repeat(7, 1fr);gap:0.75rem;min-width:680px;margin-top:0.75rem;">
-                ${weekDays.map(day =>{
-                  const dayFixed = fixedClasses.filter(s =>Number(s.dayOfWeek) === Number(day.dayOfWeek));
-                  return `
-                    <div class="day-column" style="background:var(--surface-muted);border-radius:var(--radius-md);padding:0.6rem;min-height:200px;display:flex;flex-direction:column;">
-                      <div style="font-size:0.8rem;font-weight:800;text-align:center;padding:0.35rem 0;color:var(--text-main);border-bottom:1px solid var(--border-light);margin-bottom:0.5rem;">
-                        ${day.shortLabel}
-                      </div>
-
-                      <div style="display:flex;flex-direction:column;gap:0.5rem;flex:1;">
-                        ${dayFixed.length === 0 ? `
-                          <div style="text-align:center;padding:1.5rem 0.25rem;font-size:0.75rem;color:var(--text-muted);">Trống</div>
-                        ` : dayFixed.map(slot =>{
-                          const isConflict = conflictSlotIds.has(slot.id);
-                          return `
-                            <div class="slot-card fixed-slot-clickable ${isConflict ? 'slot-conflict-blink' : ''}" 
-                                 data-slot-id="${slot.id}"
-                                 title="Bấm để chỉnh sửa thông tin hoặc xóa ca học"
-                                 style="cursor:pointer;padding:0.65rem;border-radius:var(--radius-sm);border-left:4px solid #0284c7;background:#f0f9ff;transition:transform 0.2s;">
-                              <div class="slot-time" style="font-size:0.72rem;font-weight:700;color:#0369a1;">${slot.startTime} - ${slot.endTime}</div>
-                              <div class="slot-title" style="font-size:0.82rem;font-weight:800;color:#0c4a6e;margin-top:2px;">${slot.subject}</div>
-                              ${slot.room ? `<div class="slot-location" style="font-size:0.7rem;color:#0284c7;margin-top:2px;">${slot.room}</div>` : ''}
-                            </div>
-                          `;
-                        }).join('')}
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
+            ${fixedClasses.length === 0 ? `
+              <div class="tkb-empty-guide">
+                <div style="font-weight:800;font-size:0.9rem;color:#065f46;margin-bottom:0.4rem;">
+                  Chưa có lịch học cố định — 3 bước thiết lập nhanh:
+                </div>
+                <ol style="margin:0 0 0 1.25rem;padding:0;font-size:0.83rem;color:var(--text-secondary);line-height:1.6;">
+                  <li>Tải file Excel mẫu (<code>EcoStudy_TKB_Mau-v2.xlsx</code>).</li>
+                  <li>Điền lịch rồi bấm <strong>"Nhập File Dữ Liệu"</strong> (hoặc bấm trực tiếp vào ô bên dưới để thêm từng buổi).</li>
+                  <li>Xem trước trên lưới và bấm <strong>Lưu</strong>.</li>
+                </ol>
               </div>
-            </div>
+            ` : ''}
+
+            ${this._renderFixedMatrixHTML(fixedClasses, { isPreview: false })}
           </div>
 
           <!-- THỜI KHÓA BIỂU 2: CÁC HOẠT ĐỘNG KHÁC (HỌC Ở NHÀ HOẶC HOẠT ĐỘNG TRÊN TRƯỜNG) - ĐƯỢC ĐẶT Ở DƯỚI -->
@@ -1640,18 +1713,7 @@ export const UI = {
                 <p>Dành để học ở nhà hoặc cho các hoạt động trên trường (Bấm vào ô để sửa hạn chót deadline)</p>
               </div>
 
-              <!-- Toolbar đầy đủ: Nhập ảnh, Nhập file dữ liệu, Thêm nhiệm vụ, Xóa nhiệm vụ -->
               <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                <input type="file" id="ai-other-img-input" accept="image/*" style="display:none;">
-                <button class="btn btn-secondary btn-sm" id="btn-upload-other-image" title="Nhập ảnh bài tập / hoạt động">
-                  Nhập Ảnh Hoạt Động
-                </button>
-
-                <input type="file" id="ai-other-file-input" accept=".csv,.xlsx,.xls,.txt,.json" style="display:none;">
-                <button class="btn btn-secondary btn-sm" id="btn-upload-other-file" title="Nhập file dữ liệu Excel/CSV/JSON">
-                  Nhập File Dữ Liệu
-                </button>
-
                 <button class="btn btn-primary btn-sm" id="btn-add-other-task">
                   Thêm Nhiệm Vụ
                 </button>
@@ -1712,65 +1774,6 @@ export const UI = {
 
         </div>
 
-        <!-- 4. PHẦN BÁO CÁO SỨC KHỎE & GIỜ NGỦ -->
-        <div class="card" id="health-sleep-report-card" style="border:2px solid ${isSleepAdequate ? '#86efac' : '#fca5a5'};">
-          <div class="card-header">
-            <div>
-              <h3 style="display:flex;align-items:center;gap:0.5rem;color:${isSleepAdequate ? '#047857' : '#b91c1c'};">
-                <span>${isSleepAdequate ? '' : ''}</span>
-                Báo Cáo Sức Khỏe & Giờ Ngủ
-              </h3>
-              <p>AI phân tích thời gian ngủ đêm nay để đảm bảo đủ giấc cho học sinh trước khi xếp lịch học</p>
-            </div>
-            <span class="badge ${isSleepAdequate ? 'badge-success' : 'badge-alert'}">
-              ${isSleepAdequate ? 'Đạt chuẩn sức khỏe ' : 'Cảnh báo thiếu ngủ '}
-            </span>
-          </div>
-
-          <div class="grid-2" style="margin-top:0.75rem;align-items:center;">
-            <div style="display:flex;flex-direction:column;gap:0.85rem;">
-              <div style="display:flex;gap:1rem;">
-                <div style="flex:1;">
-                  <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ đi ngủ tối nay:</label>
-                  <input type="time" class="input-field" id="report-sleep-start" value="${sleepStart}">
-                </div>
-                <div style="flex:1;">
-                  <label style="font-size:0.8rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời gian sáng mai bạn thức dậy:</label>
-                  <input type="time" class="input-field" id="report-wake-time" value="${wakeUpTime}">
-                </div>
-              </div>
-
-              <button class="btn btn-secondary btn-sm" id="btn-recalculate-sleep">
-                 Cập Nhật & Phân Tích Giờ Ngủ
-              </button>
-            </div>
-
-            <!-- AI Verdict Box -->
-            <div style="padding:1.1rem;border-radius:var(--radius-md);background:${isSleepAdequate ? '#f0fdf4' : '#fef2f2'};border:1.5px solid ${isSleepAdequate ? '#bbf7d0' : '#fecaca'};">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
-                <span style="font-size:0.85rem;font-weight:700;color:${isSleepAdequate ? '#065f46' : '#991b1b'};">
-                  Tổng thời gian ngủ: <strong>${sleepDurationHours} tiếng</strong>
-                </span>
-                <span style="font-size:0.75rem;color:var(--text-muted);">(Chuẩn học sinh: 7h - 8.5h)</span>
-              </div>
-
-              ${!isSleepAdequate ? `
-                <div style="color:#b91c1c;font-size:0.85rem;line-height:1.5;">
-                  <strong>Cảnh báo đỏ:</strong>Thời gian ngủ chỉ được <strong>${sleepDurationHours} tiếng</strong>, chưa đủ cho một học sinh! Thiếu ngủ làm suy giảm trí nhớ và khả năng tiếp thu bài.
-                  <br>AI yêu cầu bạn <strong>chỉnh lại thời gian ngủ</strong>(ngủ sớm hơn hoặc dậy muộn hơn) cho hợp lý, sau đó mới tiếp tục xây dựng các lịch học.
-                </div>
-                <button class="btn btn-sm btn-primary" id="btn-fix-sleep-time" style="margin-top:0.6rem;background:#ef4444;border-color:#dc2626;">
-                   Điều Chỉnh Giờ Ngủ Sớm Hơn (22:30)
-                </button>
-              ` : `
-                <div style="color:#065f46;font-size:0.85rem;line-height:1.5;">
-                  <strong>Rất tốt!</strong>Thời gian ngủ đạt <strong>${sleepDurationHours} tiếng</strong>, hoàn toàn đảm bảo sức khỏe và khả năng tập trung cho ngày mới. Bạn có thể tự tin tiếp tục xây dựng các lịch học hiệu quả!
-                </div>
-              `}
-            </div>
-          </div>
-        </div>
-
       </div>
     `;
 
@@ -1789,49 +1792,48 @@ export const UI = {
       });
     });
 
-    // 2. Click on slot in "Lịch học cố định" -> Chỉnh sửa hoặc xóa ca học cố định
-    container.querySelectorAll('.fixed-slot-clickable').forEach(slotEl =>{
-      slotEl.addEventListener('click', () =>{
+    // 2. Click on slot pill in "Lịch học cố định" -> Chỉnh sửa hoặc xóa ca học cố định
+    container.querySelectorAll('.fixed-slot-clickable').forEach(slotEl => {
+      slotEl.addEventListener('click', (e) => {
+        e.stopPropagation();
         const slotId = slotEl.getAttribute('data-slot-id');
-        const slot = (state.data.timetable || []).find(s =>s.id === slotId);
+        const slot = (state.data.timetable || []).find(s => s.id === slotId);
         if (slot) {
           this.showFixedSlotEditModal(slot);
         }
       });
     });
 
+    // 2b. Click on any matrix cell -> Thêm nhanh môn học đúng Thứ / Buổi / Tiết
+    container.querySelectorAll('.tkb-empty-cell-clickable').forEach(cellEl => {
+      cellEl.addEventListener('click', () => {
+        const dayOfWeek = Number(cellEl.getAttribute('data-day') || 2);
+        const session = cellEl.getAttribute('data-session') || 'Sáng';
+        const periodRaw = cellEl.getAttribute('data-period');
+        const period = periodRaw ? Number(periodRaw) : null;
+        this.showScheduleSlotModal({ isFixed: true, dayOfWeek, session, period });
+      });
+    });
+
     // 3. Button "Đi đến lịch trùng"
     const gotoConflictBtn = container.querySelector('#btn-goto-conflict');
     if (gotoConflictBtn) {
-      gotoConflictBtn.addEventListener('click', () =>{
-        const blinking = container.querySelector('.slot-conflict-blink');
+      gotoConflictBtn.addEventListener('click', () => {
+        const blinking = container.querySelector('.slot-conflict-blink, .tkb-cell-conflict');
         if (blinking) {
           blinking.scrollIntoView({ behavior: 'smooth', block: 'center' });
           blinking.classList.add('flash-highlight');
-          setTimeout(() =>blinking.classList.remove('flash-highlight'), 1200);
+          setTimeout(() => blinking.classList.remove('flash-highlight'), 1200);
         }
       });
     }
 
-    // 4. LỊCH HỌC CỐ ĐỊNH - Upload Ảnh
-    const btnFixedImg = container.querySelector('#btn-upload-fixed-image');
-    const inputFixedImg = container.querySelector('#ai-fixed-img-input');
-    if (btnFixedImg && inputFixedImg) {
-      btnFixedImg.onclick = () =>inputFixedImg.click();
-      inputFixedImg.onchange = (e) =>{
-        const file = e.target.files[0];
-        if (!file) return;
-        this.parseTimetableImage(file, true);
-        inputFixedImg.value = '';
-      };
-    }
-
-    // 5. LỊCH HỌC CỐ ĐỊNH - Upload File Dữ Liệu
+    // 4. LỊCH HỌC CỐ ĐỊNH - Upload File Dữ Liệu
     const btnFixedFile = container.querySelector('#btn-upload-fixed-file');
     const inputFixedFile = container.querySelector('#ai-fixed-file-input');
     if (btnFixedFile && inputFixedFile) {
-      btnFixedFile.onclick = () =>inputFixedFile.click();
-      inputFixedFile.onchange = (e) =>{
+      btnFixedFile.onclick = () => inputFixedFile.click();
+      inputFixedFile.onchange = (e) => {
         const file = e.target.files[0];
         if (!file) return;
         this.parseTimetableFile(file, true);
@@ -1839,85 +1841,28 @@ export const UI = {
       };
     }
 
-    // 6. LỊCH HỌC CỐ ĐỊNH - Thêm ca học
+    // 5. LỊCH HỌC CỐ ĐỊNH - Thêm ca học
     const btnAddFixed = container.querySelector('#btn-add-fixed-slot');
     if (btnAddFixed) {
-      btnAddFixed.onclick = () =>this.showScheduleSlotModal({ isFixed: true });
+      btnAddFixed.onclick = () => this.showScheduleSlotModal({ isFixed: true });
     }
 
-    // 7. LỊCH HỌC CỐ ĐỊNH - Xóa ca học
+    // 6. LỊCH HỌC CỐ ĐỊNH - Xóa ca học
     const btnDelFixed = container.querySelector('#btn-delete-fixed-slots');
     if (btnDelFixed) {
-      btnDelFixed.onclick = () =>this.showDeleteFixedSlotsModal();
+      btnDelFixed.onclick = () => this.showDeleteFixedSlotsModal();
     }
 
-    // 8. CÁC HOẠT ĐỘNG KHÁC - Upload Ảnh
-    const btnOtherImg = container.querySelector('#btn-upload-other-image');
-    const inputOtherImg = container.querySelector('#ai-other-img-input');
-    if (btnOtherImg && inputOtherImg) {
-      btnOtherImg.onclick = () =>inputOtherImg.click();
-      inputOtherImg.onchange = (e) =>{
-        const file = e.target.files[0];
-        if (!file) return;
-        this.parseTimetableImage(file, false);
-        inputOtherImg.value = '';
-      };
-    }
-
-    // 9. CÁC HOẠT ĐỘNG KHÁC - Upload File Dữ Liệu
-    const btnOtherFile = container.querySelector('#btn-upload-other-file');
-    const inputOtherFile = container.querySelector('#ai-other-file-input');
-    if (btnOtherFile && inputOtherFile) {
-      btnOtherFile.onclick = () =>inputOtherFile.click();
-      inputOtherFile.onchange = (e) =>{
-        const file = e.target.files[0];
-        if (!file) return;
-        this.parseTimetableFile(file, false);
-        inputOtherFile.value = '';
-      };
-    }
-
-    // 10. CÁC HOẠT ĐỘNG KHÁC - Thêm nhiệm vụ
+    // 7. CÁC HOẠT ĐỘNG KHÁC - Thêm nhiệm vụ
     const btnAddOther = container.querySelector('#btn-add-other-task');
     if (btnAddOther) {
-      btnAddOther.onclick = () =>this.showFullTaskModal();
+      btnAddOther.onclick = () => this.showFullTaskModal();
     }
 
-    // 11. CÁC HOẠT ĐỘNG KHÁC - Xóa nhiệm vụ
+    // 8. CÁC HOẠT ĐỘNG KHÁC - Xóa nhiệm vụ
     const btnDelOther = container.querySelector('#btn-delete-other-tasks');
     if (btnDelOther) {
-      btnDelOther.onclick = () =>this.showDeleteTasksModal();
-    }
-
-    // 12. Báo cáo sức khỏe & giờ ngủ recalculate
-    const btnRecalcSleep = container.querySelector('#btn-recalculate-sleep');
-    if (btnRecalcSleep) {
-      btnRecalcSleep.onclick = () =>{
-        const sleepTime = container.querySelector('#report-sleep-start').value;
-        const wakeTime = container.querySelector('#report-wake-time').value;
-        store.saveCheckIn({
-          ...state.data.todayCheckIn,
-          sleepTime,
-          wakeTime
-        });
-        store.saveSettings({ sleepStart: sleepTime, sleepEnd: wakeTime });
-        this.showToast("Đã cập nhật giờ ngủ & giờ dậy!", 'success');
-        this.render();
-      };
-    }
-
-    // 13. Fix sleep time to 22:30
-    const btnFixSleep = container.querySelector('#btn-fix-sleep-time');
-    if (btnFixSleep) {
-      btnFixSleep.onclick = () =>{
-        store.saveCheckIn({
-          ...state.data.todayCheckIn,
-          sleepTime: "22:30"
-        });
-        store.saveSettings({ sleepStart: "22:30" });
-        this.showToast("Đã điều chỉnh giờ ngủ về 22:30 để đảm bảo đủ giấc cho bạn!", 'success');
-        this.render();
-      };
+      btnDelOther.onclick = () => this.showDeleteTasksModal();
     }
   },
 
@@ -1926,37 +1871,61 @@ export const UI = {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
+    const norm = this._normalizeFixedSlot(slot);
+    let selectedScheduleType = norm.scheduleType || 'Lịch trường';
+
     container.innerHTML = `
       <div class="modal-overlay">
-        <div class="modal-content" style="max-width:440px;">
+        <div class="modal-content" style="max-width:460px;">
           <div class="modal-header">
-            <h3>Ca Học Cố Định</h3>
+            <h3>Chỉnh Sửa Lịch Học Cố Định</h3>
             <button class="modal-close-btn" id="close-fixed-modal">✕</button>
           </div>
           <form id="fixed-edit-form">
             <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;">
               <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.35rem;">Loại lịch:</label>
+                <div class="tkb-segmented-control" id="fixed-edit-type-seg">
+                  <button type="button" class="tkb-seg-btn ${selectedScheduleType === 'Lịch trường' ? 'active' : ''}" data-type="Lịch trường">Lịch trường</button>
+                  <button type="button" class="tkb-seg-btn ${selectedScheduleType === 'Học thêm' ? 'active' : ''}" data-type="Học thêm">Học thêm</button>
+                </div>
+              </div>
+              <div>
                 <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Môn học / Lớp học:</label>
                 <input type="text" class="input-field" id="fixed-subject" value="${slot.subject}" required>
               </div>
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Buổi:</label>
+                  <select class="input-field" id="fixed-session">
+                    <option value="Sáng" ${norm.session === 'Sáng' ? 'selected' : ''}>Sáng</option>
+                    <option value="Chiều" ${norm.session === 'Chiều' ? 'selected' : ''}>Chiều</option>
+                    <option value="Tối" ${norm.session === 'Tối' ? 'selected' : ''}>Tối</option>
+                  </select>
+                </div>
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Tiết / Khung giờ:</label>
+                  <input type="text" class="input-field" id="fixed-khung" value="${norm.khungGio || `${norm.startTime}-${norm.endTime}`}" placeholder="Tiết 1-2 hoặc 18:30-20:00">
+                </div>
+              </div>
               <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Phòng học / Giáo viên:</label>
-                <input type="text" class="input-field" id="fixed-room" value="${slot.room || ''}" placeholder="Phòng 204, Thầy Bình...">
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Phòng học / Ghi chú:</label>
+                <input type="text" class="input-field" id="fixed-room" value="${slot.room || ''}" placeholder="Phòng 204, Trung tâm...">
               </div>
               <div style="display:flex;gap:1rem;">
                 <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu:</label>
-                  <input type="time" class="input-field" id="fixed-start" value="${slot.startTime || '07:30'}" required>
+                  <input type="time" class="input-field" id="fixed-start" value="${slot.startTime || '07:00'}" required>
                 </div>
                 <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc:</label>
-                  <input type="time" class="input-field" id="fixed-end" value="${slot.endTime || '11:30'}" required>
+                  <input type="time" class="input-field" id="fixed-end" value="${slot.endTime || '08:35'}" required>
                 </div>
               </div>
             </div>
-            <div class="modal-footer" style="display:flex;justify-content:space-between;">
+            <div class="modal-footer" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:0.5rem;">
               <button type="button" class="btn btn-outline" id="btn-delete-fixed-slot" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);">
-                 Xóa Ca Học
+                Xóa Ca Học
               </button>
               <div style="display:flex;gap:0.5rem;">
                 <button type="button" class="btn btn-secondary" id="cancel-fixed-modal">Hủy</button>
@@ -1968,11 +1937,19 @@ export const UI = {
       </div>
     `;
 
-    const closeHandler = () =>{ container.innerHTML = ''; };
+    container.querySelectorAll('#fixed-edit-type-seg .tkb-seg-btn').forEach(btn => {
+      btn.onclick = () => {
+        selectedScheduleType = btn.getAttribute('data-type');
+        container.querySelectorAll('#fixed-edit-type-seg .tkb-seg-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      };
+    });
+
+    const closeHandler = () => { container.innerHTML = ''; };
     container.querySelector('#close-fixed-modal').onclick = closeHandler;
     container.querySelector('#cancel-fixed-modal').onclick = closeHandler;
 
-    container.querySelector('#btn-delete-fixed-slot').onclick = () =>{
+    container.querySelector('#btn-delete-fixed-slot').onclick = () => {
       if (confirm(`Bạn có chắc chắn muốn xóa "${slot.subject}" khỏi lịch học cố định?`)) {
         store.deleteScheduleSlot(slot.id);
         container.innerHTML = '';
@@ -1981,14 +1958,34 @@ export const UI = {
       }
     };
 
-    container.querySelector('#fixed-edit-form').onsubmit = (e) =>{
+    container.querySelector('#fixed-edit-form').onsubmit = (e) => {
       e.preventDefault();
       const subject = container.querySelector('#fixed-subject').value.trim();
+      const session = container.querySelector('#fixed-session').value;
+      const khungGio = container.querySelector('#fixed-khung').value.trim();
       const room = container.querySelector('#fixed-room').value.trim();
-      const startTime = container.querySelector('#fixed-start').value;
-      const endTime = container.querySelector('#fixed-end').value;
+      let startTime = container.querySelector('#fixed-start').value;
+      let endTime = container.querySelector('#fixed-end').value;
 
-      store.updateScheduleSlot(slot.id, { subject, room, startTime, endTime });
+      let periodStart = null;
+      let periodEnd = null;
+      const tietMatch = khungGio.match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
+      if (tietMatch) {
+        periodStart = Math.min(5, Math.max(1, parseInt(tietMatch[1], 10)));
+        periodEnd = Math.min(5, Math.max(periodStart, parseInt(tietMatch[2] || tietMatch[1], 10)));
+      }
+
+      store.updateScheduleSlot(slot.id, {
+        subject,
+        room,
+        startTime,
+        endTime,
+        session,
+        khungGio,
+        periodStart,
+        periodEnd,
+        scheduleType: selectedScheduleType
+      });
       container.innerHTML = '';
       this.showToast("Đã cập nhật ca học cố định!", 'success');
       this.render();
@@ -2553,6 +2550,40 @@ export const UI = {
     container.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:1.75rem;">
 
+        <!-- 0. BÁO CÁO SỨC KHỎE & GIỜ NGỦ (DI CHUYỂN TỪ TỔNG QUÁT SANG ĐẦU TRANG SỨC KHỎE) -->
+        <div class="card" id="health-sleep-report-card" style="border:1.5px solid ${!isSleepShort ? '#a7f3d0' : '#fecaca'};">
+          <div class="card-header">
+            <div>
+              <h3 style="color:${!isSleepShort ? '#047857' : '#b91c1c'};">
+                Báo Cáo Sức Khỏe & Giờ Ngủ
+              </h3>
+              <p>Thiết lập giờ đi ngủ và giờ thức dậy để hệ thống phân tích thể trạng và bảo vệ giấc ngủ</p>
+            </div>
+            <span class="badge ${!isSleepShort ? 'badge-success' : 'badge-alert'}">
+              ${!isSleepShort ? 'Đạt chuẩn sức khỏe' : 'Cảnh báo thiếu ngủ'}
+            </span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:0.9rem;margin-top:0.5rem;">
+            <div class="grid-2" style="gap:1rem;">
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.3rem;">Giờ đi ngủ tối nay:</label>
+                <input type="time" class="input-field" id="report-sleep-start" value="${sleepStart}">
+              </div>
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.3rem;">Thời gian sáng mai bạn thức dậy:</label>
+                <input type="time" class="input-field" id="report-wake-time" value="${wakeEnd}">
+              </div>
+            </div>
+
+            <div>
+              <button class="btn btn-primary btn-sm" id="btn-recalculate-sleep">
+                Cập Nhật & Phân Tích Giờ Ngủ
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- 1. PHẦN NHẮC NHỞ ĐI NGỦ (CÓ ĐỒNG HỒ NHỎ ĐẾM NGƯỢC THỜI GIAN THỰC & CHUÔNG BÁO) -->
         <div class="card" id="bedtime-reminder-card" style="border:2px solid var(--border-light);transition:all 0.3s ease;">
           <div class="card-header" style="flex-wrap:wrap;gap:0.75rem;">
@@ -2658,6 +2689,22 @@ export const UI = {
           testChimeBtn.style.borderColor = '#6ee7b7';
           this.showToast('Đã dừng chuông báo ngủ.', 'info');
         }
+      };
+    }
+
+    const btnRecalcSleep = container.querySelector('#btn-recalculate-sleep');
+    if (btnRecalcSleep) {
+      btnRecalcSleep.onclick = () =>{
+        const sleepTime = container.querySelector('#report-sleep-start').value;
+        const wakeTime = container.querySelector('#report-wake-time').value;
+        store.saveCheckIn({
+          ...checkIn,
+          sleepTime,
+          wakeTime
+        });
+        store.saveSettings({ sleepStart: sleepTime, sleepEnd: wakeTime });
+        this.showToast("Đã cập nhật giờ ngủ & giờ dậy!", 'success');
+        this.render();
       };
     }
 
@@ -3869,9 +3916,16 @@ export const UI = {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
+    const initDay = Number(defaultData.dayOfWeek || 2);
+    const initSession = defaultData.session || 'Sáng';
+    const initPeriod = defaultData.period || (initSession === 'Tối' ? null : 1);
+    const initTimes = this._periodToTimeRange(initSession, initPeriod || 1, initPeriod || 1);
+    const initKhung = initSession === 'Tối' ? `${initTimes.start}-${initTimes.end}` : `Tiết ${initPeriod}`;
+    let selectedScheduleType = defaultData.scheduleType || 'Lịch trường';
+
     container.innerHTML = `
       <div class="modal-overlay">
-        <div class="modal-content" style="max-width:440px;">
+        <div class="modal-content" style="max-width:460px;">
           <div class="modal-header">
             <h3>Thêm Lịch Học Vào Thời Khóa Biểu</h3>
             <button class="modal-close-btn" id="close-slot-modal">✕</button>
@@ -3879,41 +3933,55 @@ export const UI = {
           <form id="slot-modal-form">
             <div class="modal-body" style="display:flex;flex-direction:column;gap:1rem;">
               <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Môn học / Hoạt động:</label>
-                <input type="text" class="input-field" id="slot-subject" placeholder="Toán, Văn, Anh, Tự học..." required>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.35rem;">Loại lịch:</label>
+                <div class="tkb-segmented-control" id="slot-add-type-seg">
+                  <button type="button" class="tkb-seg-btn ${selectedScheduleType === 'Lịch trường' ? 'active' : ''}" data-type="Lịch trường">Lịch trường</button>
+                  <button type="button" class="tkb-seg-btn ${selectedScheduleType === 'Học thêm' ? 'active' : ''}" data-type="Học thêm">Học thêm</button>
+                </div>
               </div>
               <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thứ trong tuần:</label>
-                <select class="input-field" id="slot-day">
-                  <option value="2">Thứ 2</option>
-                  <option value="3">Thứ 3</option>
-                  <option value="4">Thứ 4</option>
-                  <option value="5">Thứ 5</option>
-                  <option value="6">Thứ 6</option>
-                  <option value="7">Thứ 7</option>
-                  <option value="8">Chủ Nhật</option>
-                </select>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Môn học / Hoạt động:</label>
+                <input type="text" class="input-field" id="slot-subject" placeholder="Toán, Ngữ văn, Tiếng Anh..." required>
+              </div>
+              <div style="display:flex;gap:1rem;">
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thứ trong tuần:</label>
+                  <select class="input-field" id="slot-day">
+                    <option value="2" ${initDay === 2 ? 'selected' : ''}>Thứ 2</option>
+                    <option value="3" ${initDay === 3 ? 'selected' : ''}>Thứ 3</option>
+                    <option value="4" ${initDay === 4 ? 'selected' : ''}>Thứ 4</option>
+                    <option value="5" ${initDay === 5 ? 'selected' : ''}>Thứ 5</option>
+                    <option value="6" ${initDay === 6 ? 'selected' : ''}>Thứ 6</option>
+                    <option value="7" ${initDay === 7 ? 'selected' : ''}>Thứ 7</option>
+                    <option value="8" ${initDay === 8 ? 'selected' : ''}>Chủ Nhật</option>
+                  </select>
+                </div>
+                <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Buổi:</label>
+                  <select class="input-field" id="slot-session">
+                    <option value="Sáng" ${initSession === 'Sáng' ? 'selected' : ''}>Sáng</option>
+                    <option value="Chiều" ${initSession === 'Chiều' ? 'selected' : ''}>Chiều</option>
+                    <option value="Tối" ${initSession === 'Tối' ? 'selected' : ''}>Tối</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Tiết học hoặc Khung giờ:</label>
+                <input type="text" class="input-field" id="slot-khung" value="${initKhung}" placeholder="vd: Tiết 1-2 hoặc 18:30-20:00">
               </div>
               <div style="display:flex;gap:1rem;">
                 <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu:</label>
-                  <input type="time" class="input-field" id="slot-start" value="07:30" required>
+                  <input type="time" class="input-field" id="slot-start" value="${initTimes.start}" required>
                 </div>
                 <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc:</label>
-                  <input type="time" class="input-field" id="slot-end" value="11:30" required>
+                  <input type="time" class="input-field" id="slot-end" value="${initTimes.end}" required>
                 </div>
               </div>
               <div>
                 <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Phòng học / Ghi chú:</label>
-                <input type="text" class="input-field" id="slot-room" placeholder="Phòng 204, Thầy Bình...">
-              </div>
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Loại lịch:</label>
-                <select class="input-field" id="slot-type">
-                  <option value="fixed" ${defaultData.isFixed ? 'selected' : ''}>Lịch học cố định (ở trường & học thêm)</option>
-                  <option value="other" ${!defaultData.isFixed ? 'selected' : ''}>Các hoạt động khác (học ở nhà / hoạt động trường)</option>
-                </select>
+                <input type="text" class="input-field" id="slot-room" placeholder="Phòng 204, Trung tâm...">
               </div>
             </div>
             <div class="modal-footer">
@@ -3925,31 +3993,53 @@ export const UI = {
       </div>
     `;
 
-    const closeHandler = () =>{ container.innerHTML = ''; };
+    container.querySelectorAll('#slot-add-type-seg .tkb-seg-btn').forEach(btn => {
+      btn.onclick = () => {
+        selectedScheduleType = btn.getAttribute('data-type');
+        container.querySelectorAll('#slot-add-type-seg .tkb-seg-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      };
+    });
+
+    const closeHandler = () => { container.innerHTML = ''; };
     container.querySelector('#close-slot-modal').onclick = closeHandler;
     container.querySelector('#cancel-slot-modal').onclick = closeHandler;
 
-    container.querySelector('#slot-modal-form').onsubmit = (e) =>{
+    container.querySelector('#slot-modal-form').onsubmit = (e) => {
       e.preventDefault();
       const subject = container.querySelector('#slot-subject').value.trim();
       const dayOfWeek = Number(container.querySelector('#slot-day').value);
+      const session = container.querySelector('#slot-session').value;
+      const khungGio = container.querySelector('#slot-khung').value.trim();
       const startTime = container.querySelector('#slot-start').value;
       const endTime = container.querySelector('#slot-end').value;
       const room = container.querySelector('#slot-room').value.trim();
-      const isFixed = container.querySelector('#slot-type').value === 'fixed';
+
+      let periodStart = null;
+      let periodEnd = null;
+      const tietMatch = khungGio.match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
+      if (tietMatch) {
+        periodStart = Math.min(5, Math.max(1, parseInt(tietMatch[1], 10)));
+        periodEnd = Math.min(5, Math.max(periodStart, parseInt(tietMatch[2] || tietMatch[1], 10)));
+      }
 
       store.addScheduleSlot({
         subject,
         dayOfWeek,
+        session,
+        khungGio,
+        periodStart,
+        periodEnd,
         startTime,
         endTime,
         room,
-        isFixed,
+        scheduleType: selectedScheduleType,
+        isFixed: true,
         deadline: new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0]
       });
 
       container.innerHTML = '';
-      this.showToast(`Đã thêm "${subject}" vào ${isFixed ? 'Lịch học cố định' : 'Các hoạt động khác'}!`, 'success');
+      this.showToast(`Đã thêm "${subject}" (${selectedScheduleType}) vào Lịch học cố định!`, 'success');
       this.render();
     };
   },
