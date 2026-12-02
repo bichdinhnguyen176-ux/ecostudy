@@ -545,19 +545,20 @@ export const UI = {
     const defEnd = isFixed ? "07:45" : "20:00";
     if (!raw) return { start: defStart, end: defEnd, matched: false };
     const str = String(raw).trim();
-    const timeMatches = str.match(/\b([01]?\d|2[0-3])[:h]([0-5]\d)\b/gi);
-    if (timeMatches && timeMatches.length >= 2) {
-      const norm = t => {
-        const [h, m] = t.toLowerCase().split(/[:h]/);
-        return `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
-      };
-      return { start: norm(timeMatches[0]), end: norm(timeMatches[1]), matched: true };
+    const timeMatches = str.match(/\b([01]?\d|2[0-3])\s*[:hg]\s*([0-5]\d)?\b/gi);
+    const parsedTimes = (timeMatches || []).filter(t => /[:hg]/i.test(t));
+    const norm = t => {
+      const [h, m] = t.toLowerCase().replace(/\s+/g, '').split(/[:hg]/);
+      return `${h.padStart(2, '0')}:${(m || '00').padStart(2, '0')}`;
+    };
+    if (parsedTimes.length >= 2) {
+      return { start: norm(parsedTimes[0]), end: norm(parsedTimes[1]), matched: true };
     }
-    if (timeMatches && timeMatches.length === 1) {
-      const [h, m] = timeMatches[0].toLowerCase().split(/[:h]/);
-      const start = `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
-      const endH = Math.min(23, parseInt(h, 10) + 1);
-      const end = `${String(endH).padStart(2, '0')}:${m.padStart(2, '0')}`;
+    if (parsedTimes.length === 1) {
+      const start = norm(parsedTimes[0]);
+      const [h, m] = start.split(':').map(Number);
+      const endH = Math.min(23, h + 1);
+      const end = `${String(endH).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
       return { start, end, matched: true };
     }
     const tietMatch = str.match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
@@ -697,11 +698,16 @@ export const UI = {
   _normalizeFixedSlot(slot) {
     const s = { ...slot };
     const start = s.startTime || '07:00';
-    const [sh] = start.split(':').map(Number);
+    const [sh, sm] = start.split(':').map(Number);
+    const [eh, em] = (s.endTime || start).split(':').map(Number);
+    const sMins = (sh || 0) * 60 + (sm || 0);
+    const eMins = (eh || 0) * 60 + (em || 0);
 
-    if (!s.session) {
-      if (sh >= 17) s.session = 'Tối';
-      else if (sh >= 12) s.session = 'Chiều';
+    // Ca học từ 17:00 trở đi hoặc kết thúc sau tiết 5 buổi chiều (17:15) luôn xếp vào Ca tối
+    if (sMins >= 17 * 60 || eMins > 17 * 60 + 15) {
+      s.session = 'Tối';
+    } else if (!s.session) {
+      if (sMins >= 12 * 60) s.session = 'Chiều';
       else s.session = 'Sáng';
     }
 
@@ -718,10 +724,6 @@ export const UI = {
         s.periodEnd = Math.min(5, Math.max(s.periodStart, parseInt(tietMatch[2] || tietMatch[1], 10)));
       } else {
         const base = s.session === 'Chiều' ? 13 * 60 : 7 * 60;
-        const [eh, em] = (s.endTime || start).split(':').map(Number);
-        const [, sm] = start.split(':').map(Number);
-        const sMins = sh * 60 + (sm || 0);
-        const eMins = eh * 60 + (em || 0);
         s.periodStart = Math.min(5, Math.max(1, Math.floor((sMins - base) / 50) + 1));
         s.periodEnd = Math.min(5, Math.max(s.periodStart, Math.ceil((eMins - base) / 50)));
       }
@@ -740,12 +742,9 @@ export const UI = {
       for (let j = i + 1; j < norm.length; j++) {
         const a = norm[i], b = norm[j];
         if (Number(a.dayOfWeek) !== Number(b.dayOfWeek)) continue;
-        const sameSessionPeriod = a.session === b.session && (
-          a.session === 'Tối' ||
-          (a.periodStart <= b.periodEnd && b.periodStart <= a.periodEnd)
-        );
+        // Chỉ báo trùng khi 2 môn thực sự giao nhau về mặt thời gian thực tế (phút bắt đầu và phút kết thúc)
         const timeOverlap = toMins(a.startTime) < toMins(b.endTime) && toMins(b.startTime) < toMins(a.endTime);
-        if (sameSessionPeriod || timeOverlap) {
+        if (timeOverlap) {
           overlapIndices.add(i);
           overlapIndices.add(j);
           if (a.id) overlapIndices.add(a.id);
@@ -900,6 +899,7 @@ export const UI = {
               let periodEnd = null;
               let startTime = '07:00';
               let endTime = '07:45';
+              let displayKhung = khungGio;
 
               const tietMatch = khungGio.match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
               if (tietMatch) {
@@ -910,12 +910,19 @@ export const UI = {
                 endTime = t.end;
               } else {
                 const parsedTime = this._parseTimeRange(khungGio, true);
-                startTime = parsedTime.start;
-                endTime = parsedTime.end;
-                if (!rawBuoi) {
-                  const [h] = startTime.split(':').map(Number);
-                  if (h >= 17) session = 'Tối';
-                  else if (h >= 12) session = 'Chiều';
+                if (parsedTime.matched) {
+                  startTime = parsedTime.start;
+                  endTime = parsedTime.end;
+                  displayKhung = `${startTime}-${endTime}`;
+                }
+                const [sh, sm] = startTime.split(':').map(Number);
+                const [eh, em] = endTime.split(':').map(Number);
+                const sMins = (sh || 0) * 60 + (sm || 0);
+                const eMins = (eh || 0) * 60 + (em || 0);
+                if (sMins >= 17 * 60 || eMins > 17 * 60 + 15 || /tối/i.test(rawBuoi)) {
+                  session = 'Tối';
+                } else if (sMins >= 12 * 60 || /chiều/i.test(rawBuoi)) {
+                  session = 'Chiều';
                 }
               }
 
@@ -928,7 +935,7 @@ export const UI = {
                 periodEnd,
                 startTime,
                 endTime,
-                khungGio: khungGio || (session === 'Tối' ? `${startTime}-${endTime}` : `Tiết ${periodStart || 1}`),
+                khungGio: displayKhung || (session === 'Tối' ? `${startTime}-${endTime}` : `Tiết ${periodStart || 1}`),
                 subject,
                 scheduleType,
                 room,
@@ -999,6 +1006,14 @@ export const UI = {
       this.showToast(`Không thể đọc file "${file.name}".`, 'error');
     };
     reader.readAsText(file, 'UTF-8');
+  },
+
+  _formatActivityTimeLabel(slot) {
+    const start = (slot?.startTime || '').trim();
+    const end = (slot?.endTime || '').trim();
+    if (start && end) return `${start} - ${end}`;
+    if (start) return `Từ ${start}`;
+    return '';
   },
 
   showTimetableReviewModal(initialSlots, isFixed, fileName) {
@@ -1591,7 +1606,7 @@ export const UI = {
                       <li style="margin-bottom:0.35rem;">
                         <strong>${t.title}</strong>
                         <span class="subject-pastel-badge" style="margin-left:4px;${getSubjectPastelStyle(t.subject)}">${t.subject || 'Môn học'}</span>
-                        <span style="font-size:0.82rem;color:var(--text-muted);margin-left:4px;">${t.estimatedMinutes || 45} phút</span>
+                        ${Number(t.estimatedMinutes) > 0 ? `<span style="font-size:0.82rem;color:var(--text-muted);margin-left:4px;">${Number(t.estimatedMinutes)} phút</span>` : ''}
                         ${this.getDeadlineProximityClass(t.deadline) === 'deadline-urgent' ? '<span class="badge badge-alert" style="margin-left:4px;font-size:0.68rem;">Gấp</span>' : ''}
                       </li>
                     `).join('')}
@@ -1753,13 +1768,14 @@ export const UI = {
                         ` : daySlots.map(slot => {
         const isConflict = conflictSlotIds.has(slot.id);
         const deadlineColorClass = this.getDeadlineProximityClass(slot.deadline);
+        const timeLabel = this._formatActivityTimeLabel(slot);
         return `
                             <div class="slot-card clickable-slot ${deadlineColorClass} ${isConflict ? 'slot-conflict-blink' : ''}" 
                                  data-slot-id="${slot.id}" data-task-id="${slot.linkedTaskId || ''}"
                                  title="Bấm để cập nhật thời hạn cuối deadline hoặc xóa"
                                  style="cursor:pointer;padding:0.6rem;border-radius:var(--radius-sm);transition:transform 0.2s;">
-                              <div class="slot-time" style="font-size:0.72rem;font-weight:700;">${slot.startTime} - ${slot.endTime}</div>
-                              <div class="slot-title" style="font-size:0.82rem;font-weight:800;margin-top:2px;">${slot.subject}</div>
+                              ${timeLabel ? `<div class="slot-time" style="font-size:0.72rem;font-weight:700;">${timeLabel}</div>` : ''}
+                              <div class="slot-title" style="font-size:0.82rem;font-weight:800;${timeLabel ? 'margin-top:2px;' : ''}">${slot.subject}</div>
                               ${slot.deadline ? `<div style="font-size:0.7rem;margin-top:3px;opacity:0.85;">Hạn: ${slot.deadline}</div>` : ''}
                             </div>
                           `;
@@ -2051,9 +2067,12 @@ export const UI = {
     const container = document.getElementById('modal-container');
     if (!container) return;
 
+    const tasks = store.getState().data?.tasks || [];
+    const linkedTask = tasks.find(t => t.id === slot.linkedTaskId || t.linkedActivityId === slot.id);
+
     container.innerHTML = `
       <div class="modal-overlay">
-        <div class="modal-content" style="max-width:440px;">
+        <div class="modal-content" style="max-width:460px;">
           <div class="modal-header">
             <h3>Cập Nhật Hạn Chót (Deadline)</h3>
             <button class="modal-close-btn" id="close-dl-modal">✕</button>
@@ -2064,27 +2083,36 @@ export const UI = {
                 <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Nhiệm vụ / Hoạt động:</label>
                 <input type="text" class="input-field" id="dl-subject" value="${slot.subject}" required>
               </div>
-              <div>
-                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời hạn cuối cần hoàn thành (Deadline):</label>
-                <input type="date" class="input-field" id="dl-date" value="${slot.deadline || new Date().toISOString().split('T')[0]}" required>
-                <div style="font-size:0.75rem;color:var(--text-muted);margin-top:4px;">
-                  AI sẽ tự đổi màu ô: Đỏ (cách 1-2 ngày), Vàng (cách 3-5 ngày), Xanh (>5 ngày).
-                </div>
-              </div>
               <div style="display:flex;gap:1rem;">
                 <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu:</label>
-                  <input type="time" class="input-field" id="dl-start" value="${slot.startTime || '19:30'}">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Hạn chót (Deadline):</label>
+                  <input type="date" class="input-field" id="dl-date" value="${slot.deadline || new Date().toISOString().split('T')[0]}" required>
                 </div>
                 <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc:</label>
-                  <input type="time" class="input-field" id="dl-end" value="${slot.endTime || '20:30'}">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời lượng (phút, tùy chọn):</label>
+                  <input type="number" class="input-field" id="dl-minutes" value="${linkedTask?.estimatedMinutes || ''}" min="5" max="480" placeholder="Không bắt buộc">
+                </div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;">
+                  <label style="font-size:0.82rem;font-weight:700;">Khung giờ thực hiện (không bắt buộc):</label>
+                  <button type="button" id="btn-clear-dl-time" style="background:none;border:none;color:#ef4444;font-size:0.75rem;font-weight:700;cursor:pointer;padding:0;">Xóa giờ</button>
+                </div>
+                <div style="display:flex;gap:1rem;">
+                  <div style="flex:1;">
+                    <label style="font-size:0.75rem;color:var(--text-muted);display:block;margin-bottom:2px;">Giờ bắt đầu:</label>
+                    <input type="time" class="input-field" id="dl-start" value="${slot.startTime || ''}">
+                  </div>
+                  <div style="flex:1;">
+                    <label style="font-size:0.75rem;color:var(--text-muted);display:block;margin-bottom:2px;">Giờ kết thúc:</label>
+                    <input type="time" class="input-field" id="dl-end" value="${slot.endTime || ''}">
+                  </div>
                 </div>
               </div>
             </div>
-            <div class="modal-footer" style="display:flex;justify-content:space-between;">
+            <div class="modal-footer" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:0.5rem;">
               <button type="button" class="btn btn-outline" id="btn-delete-slot" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);">
-                 Xóa Khỏi TKB
+                Xóa Khỏi TKB
               </button>
               <div style="display:flex;gap:0.5rem;">
                 <button type="button" class="btn btn-secondary" id="cancel-dl-modal">Hủy</button>
@@ -2100,6 +2128,11 @@ export const UI = {
     container.querySelector('#close-dl-modal').onclick = closeHandler;
     container.querySelector('#cancel-dl-modal').onclick = closeHandler;
 
+    container.querySelector('#btn-clear-dl-time').onclick = () => {
+      container.querySelector('#dl-start').value = '';
+      container.querySelector('#dl-end').value = '';
+    };
+
     container.querySelector('#btn-delete-slot').onclick = () => {
       if (confirm(`Bạn có chắc chắn muốn xóa "${slot.subject}" khỏi thời khóa biểu?`)) {
         store.deleteScheduleSlot(slot.id);
@@ -2113,12 +2146,14 @@ export const UI = {
       e.preventDefault();
       const subject = container.querySelector('#dl-subject').value.trim();
       const deadline = container.querySelector('#dl-date').value;
-      const startTime = container.querySelector('#dl-start').value;
-      const endTime = container.querySelector('#dl-end').value;
+      const startTime = container.querySelector('#dl-start').value.trim();
+      const endTime = container.querySelector('#dl-end').value.trim();
+      const minsVal = container.querySelector('#dl-minutes').value.trim();
+      const estimatedMinutes = Number(minsVal) > 0 ? Number(minsVal) : null;
 
-      store.updateScheduleSlot(slot.id, { subject, deadline, startTime, endTime });
+      store.updateScheduleSlot(slot.id, { subject, deadline, startTime, endTime, estimatedMinutes });
       container.innerHTML = '';
-      this.showToast("Đã cập nhật deadline và màu sắc theo AI theo dõi!", 'success');
+      this.showToast("Đã cập nhật nhiệm vụ thành công!", 'success');
       this.render();
     };
   },
@@ -2246,7 +2281,7 @@ export const UI = {
     const activeTasks = tasks.filter(t => t.status !== 'completed');
     const checkIn = data.todayCheckIn || {};
 
-    const totalTaskMinutes = activeTasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) || 45), 0);
+    const totalTaskMinutes = activeTasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) > 0 ? Number(t.estimatedMinutes) : 0), 0);
     const availableMinutes = checkIn.availableMinutes || 180;
     const isOverload = totalTaskMinutes > availableMinutes;
     const loadPercent = availableMinutes > 0 ? Math.round((totalTaskMinutes / availableMinutes) * 100) : 100;
@@ -2437,7 +2472,7 @@ export const UI = {
                       <div style="font-size:0.95rem;font-weight:800;">${t.title}</div>
                       <div style="font-size:0.78rem;margin-top:3px;display:flex;gap:0.5rem;align-items:center;">
                         <span>${t.subject}</span>
-                        <span>${t.estimatedMinutes} phút</span>
+                        ${Number(t.estimatedMinutes) > 0 ? `<span>${Number(t.estimatedMinutes)} phút</span>` : '<span style="color:var(--text-muted);">Chưa đặt thời lượng</span>'}
                         <span>Hạn chót: <strong>${t.deadline}</strong></span>
                       </div>
                     </div>
@@ -2534,7 +2569,7 @@ export const UI = {
     const wakeEnd = checkIn.wakeTime || data.settings?.sleepEnd || "06:30";
 
     const tasks = data.tasks || [];
-    const totalStudyMins = tasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) || 45), 0);
+    const totalStudyMins = tasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) > 0 ? Number(t.estimatedMinutes) : 0), 0);
     const studyHours = (totalStudyMins / 60).toFixed(1);
 
     const [sh, sm] = sleepStart.split(':').map(Number);
@@ -2793,12 +2828,13 @@ export const UI = {
         const evalStatus = linkedTask?.completionEvaluation || slot.completionEvaluation || 'Chưa nhận xét';
         const badgeClass = evalStatus === 'Tốt' ? 'badge-success' : evalStatus === 'Khá' ? 'badge-warning' : evalStatus === 'Chưa Tốt' ? 'badge-alert' : 'badge-gray';
 
+        const timeLabel = this._formatActivityTimeLabel(slot);
         return `
                           <div class="slot-card report-rate-slot" 
                                data-slot-id="${slot.id}" data-task-id="${slot.linkedTaskId || ''}" data-subject="${slot.subject}"
                                title="Bấm để nhận xét mức độ hoàn thành"
                                style="cursor:pointer;padding:0.6rem;border-radius:var(--radius-sm);background:#ffffff;border:1px solid var(--border-light);transition:transform 0.2s;">
-                            <div style="font-size:0.72rem;color:var(--text-muted);">${slot.startTime} - ${slot.endTime}</div>
+                            ${timeLabel ? `<div style="font-size:0.72rem;color:var(--text-muted);">${timeLabel}</div>` : ''}
                             <div style="font-size:0.82rem;font-weight:800;color:var(--text-main);margin:2px 0;">${slot.subject}</div>
                             <div style="margin-top:4px;">
                               <span class="badge ${badgeClass}" style="font-size:0.68rem;">${evalStatus}</span>
@@ -4051,7 +4087,7 @@ export const UI = {
 
     container.innerHTML = `
       <div class="modal-overlay">
-        <div class="modal-content" style="max-width:480px;">
+        <div class="modal-content" style="max-width:500px;">
           <div class="modal-header">
             <h3>Thêm Nhiệm Vụ Học Tập Mới</h3>
             <button class="modal-close-btn" id="close-task-modal">✕</button>
@@ -4085,8 +4121,8 @@ export const UI = {
               </div>
               <div style="display:flex;gap:1rem;">
                 <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời lượng dự kiến (phút):</label>
-                  <input type="number" class="input-field" id="task-minutes" value="45" min="15" max="240" step="15" required>
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thời lượng dự kiến (phút, không bắt buộc):</label>
+                  <input type="number" class="input-field" id="task-minutes" value="" min="5" max="480" step="5" placeholder="Không bắt buộc">
                 </div>
                 <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Mức độ quan trọng:</label>
@@ -4096,6 +4132,20 @@ export const UI = {
                     <option value="5">Bình thường (5/10)</option>
                   </select>
                 </div>
+              </div>
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Khung giờ thực hiện (không bắt buộc):</label>
+                <div style="display:flex;gap:1rem;">
+                  <div style="flex:1;">
+                    <label style="font-size:0.75rem;color:var(--text-muted);display:block;margin-bottom:2px;">Giờ bắt đầu:</label>
+                    <input type="time" class="input-field" id="task-start" value="">
+                  </div>
+                  <div style="flex:1;">
+                    <label style="font-size:0.75rem;color:var(--text-muted);display:block;margin-bottom:2px;">Giờ kết thúc:</label>
+                    <input type="time" class="input-field" id="task-end" value="">
+                  </div>
+                </div>
+                <div id="task-end-suggestion" style="display:none;font-size:0.75rem;color:#047857;margin-top:4px;"></div>
               </div>
             </div>
             <div class="modal-footer">
@@ -4111,31 +4161,61 @@ export const UI = {
     container.querySelector('#close-task-modal').onclick = closeHandler;
     container.querySelector('#cancel-task-modal').onclick = closeHandler;
 
+    const startInput = container.querySelector('#task-start');
+    const endInput = container.querySelector('#task-end');
+    const minsInput = container.querySelector('#task-minutes');
+    const suggestEl = container.querySelector('#task-end-suggestion');
+
+    const updateEndSuggestion = () => {
+      const startVal = startInput.value.trim();
+      const minsVal = Number(minsInput.value);
+      if (startVal && minsVal > 0 && !endInput.value.trim()) {
+        const [h, m] = startVal.split(':').map(Number);
+        const total = (h * 60 + m + minsVal) % (24 * 60);
+        const sug = `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+        suggestEl.style.display = 'block';
+        suggestEl.innerHTML = `Gợi ý giờ kết thúc: <strong>${sug}</strong> <button type="button" id="btn-apply-end-sug" style="background:none;border:none;color:#047857;text-decoration:underline;cursor:pointer;font-weight:700;padding:0;margin-left:4px;">Áp dụng</button>`;
+        const applyBtn = suggestEl.querySelector('#btn-apply-end-sug');
+        if (applyBtn) {
+          applyBtn.onclick = () => {
+            endInput.value = sug;
+            suggestEl.style.display = 'none';
+          };
+        }
+      } else {
+        suggestEl.style.display = 'none';
+      }
+    };
+
+    startInput.onchange = updateEndSuggestion;
+    minsInput.oninput = updateEndSuggestion;
+    endInput.onchange = updateEndSuggestion;
+
     container.querySelector('#full-task-form').onsubmit = (e) => {
       e.preventDefault();
       const title = container.querySelector('#task-title').value.trim();
       const subject = container.querySelector('#task-subject').value;
       const deadline = container.querySelector('#task-deadline').value;
-      const estimatedMinutes = Number(container.querySelector('#task-minutes').value) || 45;
+      const minsRaw = container.querySelector('#task-minutes').value.trim();
+      const estimatedMinutes = Number(minsRaw) > 0 ? Number(minsRaw) : null;
       const importance = Number(container.querySelector('#task-importance').value) || 7;
+      const startTime = container.querySelector('#task-start').value.trim();
+      const endTime = container.querySelector('#task-end').value.trim();
+
+      let timeSlot = '';
+      if (startTime && endTime) timeSlot = `${startTime} - ${endTime}`;
+      else if (startTime) timeSlot = `Từ ${startTime}`;
 
       store.addTask({
         title,
         subject,
         deadline,
         estimatedMinutes,
+        startTime,
+        endTime,
+        timeSlot,
         importance,
         status: 'not_started'
-      });
-
-      const currentDayOfWeek = new Date().getDay() === 0 ? 8 : new Date().getDay() + 1;
-      store.addScheduleSlot({
-        subject: title,
-        dayOfWeek: currentDayOfWeek,
-        startTime: "19:30",
-        endTime: "20:30",
-        isFixed: false,
-        deadline
       });
 
       container.innerHTML = '';

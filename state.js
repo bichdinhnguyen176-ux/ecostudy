@@ -422,7 +422,7 @@ class StateStore {
           deadlineType: t.deadline_type || 'soft',
           importance: Number(t.importance) || 7,
           difficultyWorkload: Number(t.difficulty_workload) || 6,
-          estimatedMinutes: Number(t.estimated_minutes) || 45,
+          estimatedMinutes: Number(t.estimated_minutes) > 0 ? Number(t.estimated_minutes) : null,
           status: t.status || 'not_started',
           timeSlot: t.time_slot || '',
           notes: t.notes || '',
@@ -545,7 +545,7 @@ class StateStore {
             deadline_type: t.deadline_type || 'soft',
             importance: Number(t.importance) || 7,
             difficulty_workload: Number(t.difficultyWorkload) || 6,
-            estimated_minutes: Number(t.estimatedMinutes) || 45,
+            estimated_minutes: Number(t.estimatedMinutes) > 0 ? Number(t.estimatedMinutes) : null,
             status: t.status || 'not_started',
             time_slot: t.timeSlot || '',
             notes: notesMeta
@@ -747,7 +747,7 @@ class StateStore {
       deadlineProximity: Number(task.deadlineProximity) || 6,
       lossConsequence: Number(task.lossConsequence) || 6,
       prerequisiteRequirement: Number(task.prerequisiteRequirement) || 6,
-      estimatedMinutes: Number(task.estimatedMinutes) || 45,
+      estimatedMinutes: Number(task.estimatedMinutes) > 0 ? Number(task.estimatedMinutes) : null,
       reminderSent24h: false,
       ...task
     };
@@ -755,14 +755,21 @@ class StateStore {
     // TWO-WAY SYNC: Create matching slot in "Thời khóa biểu các hoạt động khác"
     if (!newTask.linkedActivityId) {
       const dayOfWeek = this.getDayOfWeekFromDate(newTask.deadline);
-      const times = (newTask.timeSlot || "19:30 - 20:30").split('-').map(s => s.trim());
+      let startTime = newTask.startTime || "";
+      let endTime = newTask.endTime || "";
+      if (!startTime && newTask.timeSlot && newTask.timeSlot.includes('-')) {
+        const parts = newTask.timeSlot.split('-').map(s => s.trim());
+        startTime = parts[0] || "";
+        endTime = parts[1] || "";
+      }
       const newSlot = {
         id: `slot-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         dayOfWeek: dayOfWeek,
-        startTime: times[0] || "19:30",
-        endTime: times[1] || "20:30",
+        startTime,
+        endTime,
         subject: newTask.title,
         room: "",
+        deadline: newTask.deadline || "",
         isFixed: false,
         linkedTaskId: newTask.id,
         notes: newTask.subject || "Khác"
@@ -786,11 +793,16 @@ class StateStore {
       const linkedSlot = this.userData.timetable.find(s => s.linkedTaskId === taskId || s.id === task.linkedActivityId);
       if (linkedSlot) {
         if (updates.title) linkedSlot.subject = updates.title;
-        if (updates.deadline) linkedSlot.dayOfWeek = this.getDayOfWeekFromDate(updates.deadline);
-        if (updates.timeSlot) {
-          const times = updates.timeSlot.split('-').map(s => s.trim());
-          if (times[0]) linkedSlot.startTime = times[0];
-          if (times[1]) linkedSlot.endTime = times[1];
+        if (updates.deadline) {
+          linkedSlot.deadline = updates.deadline;
+          linkedSlot.dayOfWeek = this.getDayOfWeekFromDate(updates.deadline);
+        }
+        if (updates.startTime !== undefined) linkedSlot.startTime = updates.startTime;
+        if (updates.endTime !== undefined) linkedSlot.endTime = updates.endTime;
+        if (updates.timeSlot !== undefined && updates.startTime === undefined) {
+          const times = String(updates.timeSlot || '').split('-').map(s => s.trim());
+          linkedSlot.startTime = times[0] || "";
+          linkedSlot.endTime = times[1] || "";
         }
         if (updates.completionEvaluation) {
           linkedSlot.completionEvaluation = updates.completionEvaluation;
@@ -866,11 +878,16 @@ class StateStore {
     const newSlot = {
       id: `slot-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       dayOfWeek: Number(slot.dayOfWeek) || 2,
-      startTime: slot.startTime || "08:00",
-      endTime: slot.endTime || "09:30",
+      startTime: slot.isFixed ? (slot.startTime || "08:00") : (slot.startTime || ""),
+      endTime: slot.isFixed ? (slot.endTime || "09:30") : (slot.endTime || ""),
       subject: slot.subject || "Môn học",
       room: slot.room || "",
       isFixed: !!slot.isFixed,
+      session: slot.session || null,
+      periodStart: slot.periodStart ?? null,
+      periodEnd: slot.periodEnd ?? null,
+      khungGio: slot.khungGio || "",
+      scheduleType: slot.scheduleType || null,
       linkedTaskId: slot.linkedTaskId || null,
       completionEvaluation: slot.completionEvaluation || null,
       notes: slot.notes || ""
@@ -887,7 +904,7 @@ class StateStore {
         timeSlot: `${newSlot.startTime} - ${newSlot.endTime}`,
         importance: 7,
         difficultyWorkload: 6,
-        estimatedMinutes: 60,
+        estimatedMinutes: Number(slot.estimatedMinutes) > 0 ? Number(slot.estimatedMinutes) : null,
         status: "not_started",
         linkedActivityId: newSlot.id,
         completionEvaluation: newSlot.completionEvaluation || null,
@@ -913,9 +930,19 @@ class StateStore {
         const linkedTask = this.userData.tasks.find(t => t.id === slot.linkedTaskId || t.linkedActivityId === slotId);
         if (linkedTask) {
           if (updates.subject) linkedTask.title = updates.subject;
-          if (updates.dayOfWeek) linkedTask.deadline = this.getDateForDayOfWeek(updates.dayOfWeek);
-          if (updates.startTime || updates.endTime) {
-            linkedTask.timeSlot = `${slot.startTime} - ${slot.endTime}`;
+          if (updates.deadline) {
+            linkedTask.deadline = updates.deadline;
+            slot.dayOfWeek = this.getDayOfWeekFromDate(updates.deadline);
+          } else if (updates.dayOfWeek) {
+            linkedTask.deadline = this.getDateForDayOfWeek(updates.dayOfWeek);
+          }
+          if (updates.estimatedMinutes !== undefined) {
+            linkedTask.estimatedMinutes = Number(updates.estimatedMinutes) > 0 ? Number(updates.estimatedMinutes) : null;
+          }
+          if (updates.startTime !== undefined || updates.endTime !== undefined) {
+            if (slot.startTime && slot.endTime) linkedTask.timeSlot = `${slot.startTime} - ${slot.endTime}`;
+            else if (slot.startTime) linkedTask.timeSlot = `Từ ${slot.startTime}`;
+            else linkedTask.timeSlot = "";
           }
           if (updates.completionEvaluation) {
             linkedTask.completionEvaluation = updates.completionEvaluation;

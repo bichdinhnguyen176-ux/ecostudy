@@ -56,7 +56,7 @@ export const EcoAlgorithms = {
    */
   assessFeasibility(tasks, availableMinutes = 180, fixedMinutes = 0, fatigueLevel = 1, sleepTarget = "23:00") {
     const activeTasks = (tasks || []).filter(t =>t.status!== 'completed');
-    const totalTaskMinutes = activeTasks.reduce((sum, t) =>sum + (Number(t.estimatedMinutes) || 45), 0);
+    const totalTaskMinutes = activeTasks.reduce((sum, t) => sum + (Number(t.estimatedMinutes) > 0 ? Number(t.estimatedMinutes) : 0), 0);
     
     // Tối thiểu 10-12 phút nghỉ cho mỗi 45 phút học tập liên tục
     const breakSessions = Math.max(0, Math.floor(totalTaskMinutes / 45));
@@ -248,8 +248,8 @@ export const EcoAlgorithms = {
    */
   analyzeTimetableSlots(slots = [], dayOfWeek = 1) {
     const daySlots = (slots || [])
-      .filter(s =>Number(s.dayOfWeek) === Number(dayOfWeek))
-      .sort((a, b) =>a.startTime.localeCompare(b.startTime));
+      .filter(s => Number(s.dayOfWeek) === Number(dayOfWeek) && s.startTime && s.endTime)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
     const conflicts = [];
     const freeSlots = [];
@@ -339,7 +339,7 @@ export const EcoAlgorithms = {
    * CHỨC NĂNG 9: Dự đoán nguy cơ trễ deadline
    */
   predictDeadlineRisk(task, remainingAvailableMinutes = 180) {
-    const estimatedNeeded = Number(task.estimatedMinutes) || 45;
+    const estimatedNeeded = Number(task.estimatedMinutes) > 0 ? Number(task.estimatedMinutes) : 0;
     
     // Tính số ngày còn lại đến deadline
     let daysUntilDeadline = 2;
