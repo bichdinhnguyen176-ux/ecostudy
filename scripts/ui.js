@@ -541,9 +541,7 @@ export const UI = {
   },
 
   _parseTimeRange(raw, isFixed) {
-    const defStart = isFixed ? "07:00" : "19:00";
-    const defEnd = isFixed ? "07:45" : "20:00";
-    if (!raw) return { start: defStart, end: defEnd, matched: false };
+    if (!raw) return { start: '', end: '', matched: false };
     const str = String(raw).trim();
     const timeMatches = str.match(/\b([01]?\d|2[0-3])\s*[:hg]\s*([0-5]\d)?\b/gi);
     const parsedTimes = (timeMatches || []).filter(t => /[:hg]/i.test(t));
@@ -555,21 +553,9 @@ export const UI = {
       return { start: norm(parsedTimes[0]), end: norm(parsedTimes[1]), matched: true };
     }
     if (parsedTimes.length === 1) {
-      const start = norm(parsedTimes[0]);
-      const [h, m] = start.split(':').map(Number);
-      const endH = Math.min(23, h + 1);
-      const end = `${String(endH).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-      return { start, end, matched: true };
+      return { start: norm(parsedTimes[0]), end: '', matched: true };
     }
-    const tietMatch = str.match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
-    if (tietMatch) {
-      const t1 = parseInt(tietMatch[1], 10);
-      const t2 = tietMatch[2] ? parseInt(tietMatch[2], 10) : t1;
-      const periodStartMins = (t) => (t <= 5 ? 7 * 60 + (t - 1) * 50 : 13 * 60 + (t - 6) * 50);
-      const fmt = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
-      return { start: fmt(periodStartMins(t1)), end: fmt(periodStartMins(t2) + 45), matched: true };
-    }
-    return { start: defStart, end: defEnd, matched: false };
+    return { start: '', end: '', matched: false };
   },
 
   _extractSlotsFromRows(rows, isFixed) {
@@ -697,18 +683,21 @@ export const UI = {
 
   _normalizeFixedSlot(slot) {
     const s = { ...slot };
-    const start = s.startTime || '07:00';
-    const [sh, sm] = start.split(':').map(Number);
-    const [eh, em] = (s.endTime || start).split(':').map(Number);
-    const sMins = (sh || 0) * 60 + (sm || 0);
-    const eMins = (eh || 0) * 60 + (em || 0);
+    const start = (s.startTime || '').trim();
+    const end = (s.endTime || '').trim();
 
-    // Ca học từ 17:00 trở đi hoặc kết thúc sau tiết 5 buổi chiều (17:15) luôn xếp vào Ca tối
-    if (sMins >= 17 * 60 || eMins > 17 * 60 + 15) {
-      s.session = 'Tối';
+    if (start) {
+      const [sh, sm] = start.split(':').map(Number);
+      const [eh, em] = (end || start).split(':').map(Number);
+      const sMins = (sh || 0) * 60 + (sm || 0);
+      const eMins = (eh || 0) * 60 + (em || 0);
+      if (sMins >= 17 * 60 || eMins > 17 * 60 + 15) {
+        s.session = 'Tối';
+      } else if (!s.session) {
+        s.session = sMins >= 12 * 60 ? 'Chiều' : 'Sáng';
+      }
     } else if (!s.session) {
-      if (sMins >= 12 * 60) s.session = 'Chiều';
-      else s.session = 'Sáng';
+      s.session = 'Sáng';
     }
 
     if (!s.scheduleType) {
@@ -722,10 +711,6 @@ export const UI = {
       if (tietMatch) {
         s.periodStart = Math.min(5, Math.max(1, parseInt(tietMatch[1], 10)));
         s.periodEnd = Math.min(5, Math.max(s.periodStart, parseInt(tietMatch[2] || tietMatch[1], 10)));
-      } else {
-        const base = s.session === 'Chiều' ? 13 * 60 : 7 * 60;
-        s.periodStart = Math.min(5, Math.max(1, Math.floor((sMins - base) / 50) + 1));
-        s.periodEnd = Math.min(5, Math.max(s.periodStart, Math.ceil((eMins - base) / 50)));
       }
     }
     return s;
@@ -742,9 +727,15 @@ export const UI = {
       for (let j = i + 1; j < norm.length; j++) {
         const a = norm[i], b = norm[j];
         if (Number(a.dayOfWeek) !== Number(b.dayOfWeek)) continue;
-        // Chỉ báo trùng khi 2 môn thực sự giao nhau về mặt thời gian thực tế (phút bắt đầu và phút kết thúc)
-        const timeOverlap = toMins(a.startTime) < toMins(b.endTime) && toMins(b.startTime) < toMins(a.endTime);
-        if (timeOverlap) {
+
+        let isOverlap = false;
+        if (a.startTime && a.endTime && b.startTime && b.endTime) {
+          isOverlap = toMins(a.startTime) < toMins(b.endTime) && toMins(b.startTime) < toMins(a.endTime);
+        } else if (!a.startTime && !b.startTime && a.session === b.session && a.periodStart && b.periodStart) {
+          isOverlap = a.periodStart <= b.periodEnd && b.periodStart <= a.periodEnd;
+        }
+
+        if (isOverlap) {
           overlapIndices.add(i);
           overlapIndices.add(j);
           if (a.id) overlapIndices.add(a.id);
@@ -765,60 +756,104 @@ export const UI = {
       { dayOfWeek: 7, label: 'Thứ 7' },
       { dayOfWeek: 8, label: 'Chủ nhật' }
     ];
-    const rows = [
-      { session: 'Sáng', period: 1, label: 'Tiết 1', showSession: true },
-      { session: 'Sáng', period: 2, label: 'Tiết 2', showSession: false },
-      { session: 'Sáng', period: 3, label: 'Tiết 3', showSession: false },
-      { session: 'Sáng', period: 4, label: 'Tiết 4', showSession: false },
-      { session: 'Sáng', period: 5, label: 'Tiết 5', showSession: false },
-      { session: 'Chiều', period: 1, label: 'Tiết 1', showSession: true },
-      { session: 'Chiều', period: 2, label: 'Tiết 2', showSession: false },
-      { session: 'Chiều', period: 3, label: 'Tiết 3', showSession: false },
-      { session: 'Chiều', period: 4, label: 'Tiết 4', showSession: false },
-      { session: 'Chiều', period: 5, label: 'Tiết 5', showSession: false },
-      { session: 'Tối', period: null, label: 'Ca tối', showSession: true }
-    ];
 
-    const normSlots = rawSlots.map((s, idx) => ({ ...this._normalizeFixedSlot(s), _idx: idx }));
+    const normSlots = rawSlots.map((s, idx) => {
+      const n = this._normalizeFixedSlot(s);
+      const timeRange = (n.startTime && n.endTime)
+        ? `${n.startTime}-${n.endTime}`
+        : (n.startTime ? `Từ ${n.startTime}` : '');
+      const rowKey = n.khungGio ? `${n.session}__${n.khungGio}` : `${n.session}__${timeRange || 'linhhoat'}`;
+      const rowLabel = n.khungGio || timeRange || `Ca ${n.session.toLowerCase()}`;
+      return { ...n, _idx: idx, _rowKey: rowKey, _rowLabel: rowLabel };
+    });
+
+    const sessions = ['Sáng', 'Chiều', 'Tối'];
+    const dynamicRows = [];
+    const hasAnySlots = normSlots.length > 0;
+
+    sessions.forEach(sess => {
+      const sessSlots = normSlots.filter(s => s.session === sess);
+      // Tự động ẩn các buổi không có tiết học nào khi đã có dữ liệu
+      if (hasAnySlots && sessSlots.length === 0) return;
+
+      const seenKeys = new Map();
+      sessSlots.forEach(s => {
+        if (!seenKeys.has(s._rowKey)) {
+          seenKeys.set(s._rowKey, {
+            session: sess,
+            rowKey: s._rowKey,
+            label: s._rowLabel,
+            sortTime: s.startTime || (s.periodStart ? `0${s.periodStart}:00` : '99:99'),
+            startTime: s.startTime || '',
+            endTime: s.endTime || ''
+          });
+        }
+      });
+
+      const sortedSessRows = Array.from(seenKeys.values()).sort((a, b) => a.sortTime.localeCompare(b.sortTime));
+      if (sortedSessRows.length === 0) {
+        dynamicRows.push({
+          session: sess,
+          rowKey: `${sess}__empty`,
+          label: sess === 'Sáng' ? 'Ca sáng' : (sess === 'Chiều' ? 'Ca chiều' : 'Ca tối'),
+          showSession: true,
+          startTime: '',
+          endTime: ''
+        });
+      } else {
+        sortedSessRows.forEach((r, i) => {
+          dynamicRows.push({ ...r, showSession: i === 0 });
+        });
+      }
+    });
+
     const overlaps = this._findMatrixOverlaps(normSlots);
-    const isEmpty = normSlots.length === 0 && !isPreview;
+    const isEmpty = !hasAnySlots && !isPreview;
 
     return `
-      <div class="tkb-matrix-wrap" style="${isEmpty ? 'opacity:0.45;' : ''}">
+      <div class="tkb-matrix-wrap" style="${isEmpty ? 'opacity:0.55;' : ''}">
         <table class="tkb-matrix-table">
           <thead>
             <tr>
-              <th style="width:115px;">Buổi / Tiết</th>
+              <th style="width:125px;">Buổi / Khung giờ</th>
               ${days.map(d => `<th>${d.label}</th>`).join('')}
             </tr>
           </thead>
           <tbody>
-            ${rows.map(r => `
+            ${dynamicRows.map(r => `
               <tr>
                 <td class="tkb-axis-col">
                   ${r.showSession ? `<div class="tkb-session-badge">${r.session}</div>` : ''}
-                  <div>${r.label}</div>
+                  <div style="font-size:0.78rem;">${r.label}</div>
                 </td>
                 ${days.map(d => {
-      const cellSlots = normSlots.filter(s => {
-        if (Number(s.dayOfWeek) !== d.dayOfWeek) return false;
-        if (s.session !== r.session) return false;
-        if (r.session === 'Tối') return true;
-        return r.period >= s.periodStart && r.period <= s.periodEnd;
-      });
+      const cellSlots = normSlots.filter(s =>
+        Number(s.dayOfWeek) === d.dayOfWeek &&
+        s.session === r.session &&
+        s._rowKey === r.rowKey
+      );
 
       return `
                     <td class="tkb-matrix-cell ${!isPreview ? 'tkb-empty-cell-clickable' : ''}"
-                        data-day="${d.dayOfWeek}" data-session="${r.session}" data-period="${r.period || ''}">
+                        data-day="${d.dayOfWeek}" data-session="${r.session}"
+                        data-start="${r.startTime || ''}" data-end="${r.endTime || ''}">
                       ${cellSlots.map(slot => {
         const hasOverlap = overlaps.has(slot._idx) || (slot.id && overlaps.has(slot.id));
         const typeClass = slot.scheduleType === 'Học thêm' ? 'tkb-cell-extra' : 'tkb-cell-school';
-        const timeOrTiet = slot.khungGio || `${slot.startTime}-${slot.endTime}`;
+        const timeText = (slot.startTime && slot.endTime)
+          ? `${slot.startTime}-${slot.endTime}`
+          : (slot.startTime ? `Từ ${slot.startTime}` : (slot.khungGio || ''));
+        const metaLine = [timeText, slot.room].filter(Boolean).join(' · ');
+        const typeLabel = slot.scheduleType === 'Học thêm' ? 'Học thêm' : 'Lịch trường';
         return `
                           <div class="tkb-slot-pill ${typeClass} ${hasOverlap ? 'tkb-cell-conflict' : ''} ${!isPreview ? 'fixed-slot-clickable' : ''}"
-                               data-slot-id="${slot.id || ''}" title="${slot.subject} (${slot.scheduleType}) - ${timeOrTiet}">
-                            <div style="font-weight:800;">${slot.subject}</div>
-                            <div style="font-size:0.68rem;opacity:0.85;">${timeOrTiet}${slot.room ? ` · ${slot.room}` : ''}</div>
+                               ${!isPreview ? 'draggable="true"' : ''}
+                               data-slot-id="${slot.id || ''}" title="${slot.subject} (${typeLabel})${metaLine ? ' - ' + metaLine : ''}. Bấm để sửa hoặc kéo để đổi lịch.">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                              <span style="font-weight:800;">${slot.subject}</span>
+                              <span style="font-size:0.62rem;font-weight:700;opacity:0.85;">${typeLabel}</span>
+                            </div>
+                            ${metaLine ? `<div style="font-size:0.68rem;opacity:0.88;">${metaLine}</div>` : ''}
                           </div>
                         `;
       }).join('')}
@@ -897,32 +932,36 @@ export const UI = {
 
               let periodStart = null;
               let periodEnd = null;
-              let startTime = '07:00';
-              let endTime = '07:45';
+              let startTime = '';
+              let endTime = '';
               let displayKhung = khungGio;
 
               const tietMatch = khungGio.match(/tiết\s*(\d+)(?:\s*[-~–]\s*(\d+))?/i);
               if (tietMatch) {
                 periodStart = Math.min(5, Math.max(1, parseInt(tietMatch[1], 10)));
                 periodEnd = Math.min(5, Math.max(periodStart, parseInt(tietMatch[2] || tietMatch[1], 10)));
-                const t = this._periodToTimeRange(session, periodStart, periodEnd);
-                startTime = t.start;
-                endTime = t.end;
+                const parsedTime = this._parseTimeRange(khungGio, true);
+                if (parsedTime.matched) {
+                  startTime = parsedTime.start;
+                  endTime = parsedTime.end;
+                }
               } else {
                 const parsedTime = this._parseTimeRange(khungGio, true);
                 if (parsedTime.matched) {
                   startTime = parsedTime.start;
                   endTime = parsedTime.end;
-                  displayKhung = `${startTime}-${endTime}`;
+                  displayKhung = endTime ? `${startTime}-${endTime}` : `Từ ${startTime}`;
                 }
-                const [sh, sm] = startTime.split(':').map(Number);
-                const [eh, em] = endTime.split(':').map(Number);
-                const sMins = (sh || 0) * 60 + (sm || 0);
-                const eMins = (eh || 0) * 60 + (em || 0);
-                if (sMins >= 17 * 60 || eMins > 17 * 60 + 15 || /tối/i.test(rawBuoi)) {
-                  session = 'Tối';
-                } else if (sMins >= 12 * 60 || /chiều/i.test(rawBuoi)) {
-                  session = 'Chiều';
+                if (startTime) {
+                  const [sh, sm] = startTime.split(':').map(Number);
+                  const [eh, em] = (endTime || startTime).split(':').map(Number);
+                  const sMins = (sh || 0) * 60 + (sm || 0);
+                  const eMins = (eh || 0) * 60 + (em || 0);
+                  if (sMins >= 17 * 60 || eMins > 17 * 60 + 15 || /tối/i.test(rawBuoi)) {
+                    session = 'Tối';
+                  } else if (sMins >= 12 * 60 || /chiều/i.test(rawBuoi)) {
+                    session = 'Chiều';
+                  }
                 }
               }
 
@@ -935,7 +974,7 @@ export const UI = {
                 periodEnd,
                 startTime,
                 endTime,
-                khungGio: displayKhung || (session === 'Tối' ? `${startTime}-${endTime}` : `Tiết ${periodStart || 1}`),
+                khungGio: displayKhung || '',
                 subject,
                 scheduleType,
                 room,
@@ -1690,16 +1729,24 @@ export const UI = {
                   Thêm Lịch Cố Định
                 </button>
 
+                <button class="btn btn-outline btn-sm" id="btn-dedup-timetable" title="Xóa các môn học/nhiệm vụ bị trùng lặp y hệt nhau">
+                  Dọn dẹp trùng lặp
+                </button>
+
                 <button class="btn btn-outline btn-sm" id="btn-delete-fixed-slots" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);" title="Quản lý và xóa các ca học cố định">
                   Xóa
+                </button>
+
+                <button class="btn btn-outline btn-sm" id="btn-clear-all-fixed" style="color:#dc2626;border-color:rgba(220,38,38,0.5);" title="Xóa toàn bộ Thời Khóa Biểu Cố Định">
+                  Xóa tất cả
                 </button>
               </div>
             </div>
 
             <!-- Legend -->
             <div style="display:flex;gap:0.6rem;font-size:0.75rem;align-items:center;flex-wrap:wrap;margin:0.35rem 0;">
-              <span class="badge" style="background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7;">Lịch trường</span>
-              <span class="badge" style="background:#eff6ff;color:#1e40af;border:1px solid #93c5fd;">Học thêm</span>
+              <span class="badge" style="background:#ecfdf5;color:#065f46;border:1px solid #93e4c3ff;">Lịch trường</span>
+              <span class="badge" style="background:#eff6ff;color:#1e40af;border:1px solid #e49ddeff;">Học thêm</span>
             </div>
 
             ${fixedClasses.length === 0 ? `
@@ -1735,6 +1782,10 @@ export const UI = {
 
                 <button class="btn btn-outline btn-sm" id="btn-delete-other-tasks" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);" title="Quản lý và xóa các nhiệm vụ">
                   Xóa
+                </button>
+
+                <button class="btn btn-outline btn-sm" id="btn-clear-all-other" style="color:#dc2626;border-color:rgba(220,38,38,0.5);" title="Xóa toàn bộ Thời Khóa Biểu: Các Hoạt Động Khác">
+                  Xóa tất cả
                 </button>
               </div>
             </div>
@@ -1808,7 +1859,8 @@ export const UI = {
       });
     });
 
-    // 2. Click on slot pill in "Lịch học cố định" -> Chỉnh sửa hoặc xóa ca học cố định
+    // 2. Click & Drag on slot pill in "Lịch học cố định"
+    let draggedSlotId = null;
     container.querySelectorAll('.fixed-slot-clickable').forEach(slotEl => {
       slotEl.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1818,16 +1870,52 @@ export const UI = {
           this.showFixedSlotEditModal(slot);
         }
       });
+
+      slotEl.addEventListener('dragstart', (e) => {
+        draggedSlotId = slotEl.getAttribute('data-slot-id');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', draggedSlotId || '');
+        }
+      });
     });
 
-    // 2b. Click on any matrix cell -> Thêm nhanh môn học đúng Thứ / Buổi / Tiết
+    // 2b. Click or Drop on any matrix cell -> Thêm nhanh hoặc kéo/đổi ca học
     container.querySelectorAll('.tkb-empty-cell-clickable').forEach(cellEl => {
       cellEl.addEventListener('click', () => {
         const dayOfWeek = Number(cellEl.getAttribute('data-day') || 2);
         const session = cellEl.getAttribute('data-session') || 'Sáng';
-        const periodRaw = cellEl.getAttribute('data-period');
-        const period = periodRaw ? Number(periodRaw) : null;
-        this.showScheduleSlotModal({ isFixed: true, dayOfWeek, session, period });
+        this.showScheduleSlotModal({ isFixed: true, dayOfWeek, session });
+      });
+
+      cellEl.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        cellEl.style.background = 'rgba(16, 185, 129, 0.14)';
+      });
+
+      cellEl.addEventListener('dragleave', () => {
+        cellEl.style.background = '';
+      });
+
+      cellEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        cellEl.style.background = '';
+        const slotId = draggedSlotId || e.dataTransfer?.getData('text/plain');
+        if (!slotId) return;
+        const targetDay = Number(cellEl.getAttribute('data-day') || 2);
+        const targetSession = cellEl.getAttribute('data-session') || 'Sáng';
+        const targetStart = cellEl.getAttribute('data-start');
+        const targetEnd = cellEl.getAttribute('data-end');
+
+        const updates = { dayOfWeek: targetDay, session: targetSession };
+        if (targetStart && targetEnd) {
+          updates.startTime = targetStart;
+          updates.endTime = targetEnd;
+        }
+        store.updateScheduleSlot(slotId, updates);
+        draggedSlotId = null;
+        this.showToast(`Đã chuyển ca học sang ${targetDay === 8 ? 'Chủ nhật' : 'Thứ ' + targetDay} (${targetSession})!`, 'success');
+        this.render();
       });
     });
 
@@ -1863,10 +1951,37 @@ export const UI = {
       btnAddFixed.onclick = () => this.showScheduleSlotModal({ isFixed: true });
     }
 
+    // 5b. LỊCH HỌC CỐ ĐỊNH - Dọn dẹp trùng lặp
+    const btnDedup = container.querySelector('#btn-dedup-timetable');
+    if (btnDedup) {
+      btnDedup.onclick = () => {
+        const removed = store.deduplicateUserData();
+        this.showToast(
+          removed > 0
+            ? `Đã dọn dẹp ${removed} mục bị trùng lặp trong lịch học và nhiệm vụ!`
+            : 'Không phát hiện mục nào bị trùng lặp.',
+          removed > 0 ? 'success' : 'info'
+        );
+        this.render();
+      };
+    }
+
     // 6. LỊCH HỌC CỐ ĐỊNH - Xóa ca học
     const btnDelFixed = container.querySelector('#btn-delete-fixed-slots');
     if (btnDelFixed) {
       btnDelFixed.onclick = () => this.showDeleteFixedSlotsModal();
+    }
+
+    // 6b. LỊCH HỌC CỐ ĐỊNH - Xóa tất cả
+    const btnClearAllFixed = container.querySelector('#btn-clear-all-fixed');
+    if (btnClearAllFixed) {
+      btnClearAllFixed.onclick = async () => {
+        if (confirm('Bạn có chắc chắn muốn xóa toàn bộ Thời Khóa Biểu Cố Định không? (Các Hoạt Động Khác sẽ được giữ nguyên)')) {
+          await store.clearTimetableByType(true);
+          this.showToast('Đã xóa toàn bộ Thời Khóa Biểu Cố Định.', 'info');
+          this.render();
+        }
+      };
     }
 
     // 7. CÁC HOẠT ĐỘNG KHÁC - Thêm nhiệm vụ
@@ -1879,6 +1994,18 @@ export const UI = {
     const btnDelOther = container.querySelector('#btn-delete-other-tasks');
     if (btnDelOther) {
       btnDelOther.onclick = () => this.showDeleteTasksModal();
+    }
+
+    // 8b. CÁC HOẠT ĐỘNG KHÁC - Xóa tất cả
+    const btnClearAllOther = container.querySelector('#btn-clear-all-other');
+    if (btnClearAllOther) {
+      btnClearAllOther.onclick = async () => {
+        if (confirm('Bạn có chắc chắn muốn xóa toàn bộ Thời Khóa Biểu: Các Hoạt Động Khác không? (Lịch Học Cố Định sẽ được giữ nguyên)')) {
+          await store.clearTimetableByType(false);
+          this.showToast('Đã xóa toàn bộ Thời Khóa Biểu: Các Hoạt Động Khác.', 'info');
+          this.render();
+        }
+      };
     }
   },
 
@@ -1912,6 +2039,18 @@ export const UI = {
               </div>
               <div style="display:flex;gap:1rem;">
                 <div style="flex:1;">
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Thứ:</label>
+                  <select class="input-field" id="fixed-day">
+                    <option value="2" ${Number(slot.dayOfWeek) === 2 ? 'selected' : ''}>Thứ 2</option>
+                    <option value="3" ${Number(slot.dayOfWeek) === 3 ? 'selected' : ''}>Thứ 3</option>
+                    <option value="4" ${Number(slot.dayOfWeek) === 4 ? 'selected' : ''}>Thứ 4</option>
+                    <option value="5" ${Number(slot.dayOfWeek) === 5 ? 'selected' : ''}>Thứ 5</option>
+                    <option value="6" ${Number(slot.dayOfWeek) === 6 ? 'selected' : ''}>Thứ 6</option>
+                    <option value="7" ${Number(slot.dayOfWeek) === 7 ? 'selected' : ''}>Thứ 7</option>
+                    <option value="8" ${Number(slot.dayOfWeek) === 8 ? 'selected' : ''}>Chủ Nhật</option>
+                  </select>
+                </div>
+                <div style="flex:1;">
                   <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Buổi:</label>
                   <select class="input-field" id="fixed-session">
                     <option value="Sáng" ${norm.session === 'Sáng' ? 'selected' : ''}>Sáng</option>
@@ -1919,10 +2058,10 @@ export const UI = {
                     <option value="Tối" ${norm.session === 'Tối' ? 'selected' : ''}>Tối</option>
                   </select>
                 </div>
-                <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Tiết / Khung giờ:</label>
-                  <input type="text" class="input-field" id="fixed-khung" value="${norm.khungGio || `${norm.startTime}-${norm.endTime}`}" placeholder="Tiết 1-2 hoặc 18:30-20:00">
-                </div>
+              </div>
+              <div>
+                <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Tiết / Khung giờ (tùy chọn):</label>
+                <input type="text" class="input-field" id="fixed-khung" value="${norm.khungGio || `${norm.startTime}-${norm.endTime}`}" placeholder="Tiết 1-2 hoặc 07:30-09:00">
               </div>
               <div>
                 <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Phòng học / Ghi chú:</label>
@@ -1930,12 +2069,12 @@ export const UI = {
               </div>
               <div style="display:flex;gap:1rem;">
                 <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu:</label>
-                  <input type="time" class="input-field" id="fixed-start" value="${slot.startTime || '07:00'}" required>
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu (không bắt buộc):</label>
+                  <input type="time" class="input-field" id="fixed-start" value="${slot.startTime || ''}">
                 </div>
                 <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc:</label>
-                  <input type="time" class="input-field" id="fixed-end" value="${slot.endTime || '08:35'}" required>
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc (không bắt buộc):</label>
+                  <input type="time" class="input-field" id="fixed-end" value="${slot.endTime || ''}">
                 </div>
               </div>
             </div>
@@ -1977,6 +2116,7 @@ export const UI = {
     container.querySelector('#fixed-edit-form').onsubmit = (e) => {
       e.preventDefault();
       const subject = container.querySelector('#fixed-subject').value.trim();
+      const dayOfWeek = Number(container.querySelector('#fixed-day').value);
       const session = container.querySelector('#fixed-session').value;
       const khungGio = container.querySelector('#fixed-khung').value.trim();
       const room = container.querySelector('#fixed-room').value.trim();
@@ -1993,6 +2133,7 @@ export const UI = {
 
       store.updateScheduleSlot(slot.id, {
         subject,
+        dayOfWeek,
         room,
         startTime,
         endTime,
@@ -3954,9 +4095,8 @@ export const UI = {
 
     const initDay = Number(defaultData.dayOfWeek || 2);
     const initSession = defaultData.session || 'Sáng';
-    const initPeriod = defaultData.period || (initSession === 'Tối' ? null : 1);
-    const initTimes = this._periodToTimeRange(initSession, initPeriod || 1, initPeriod || 1);
-    const initKhung = initSession === 'Tối' ? `${initTimes.start}-${initTimes.end}` : `Tiết ${initPeriod}`;
+    const initPeriod = defaultData.period || null;
+    const initKhung = initPeriod ? `Tiết ${initPeriod}` : '';
     let selectedScheduleType = defaultData.scheduleType || 'Lịch trường';
 
     container.innerHTML = `
@@ -4007,12 +4147,12 @@ export const UI = {
               </div>
               <div style="display:flex;gap:1rem;">
                 <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu:</label>
-                  <input type="time" class="input-field" id="slot-start" value="${initTimes.start}" required>
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ bắt đầu (không bắt buộc):</label>
+                  <input type="time" class="input-field" id="slot-start" value="">
                 </div>
                 <div style="flex:1;">
-                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc:</label>
-                  <input type="time" class="input-field" id="slot-end" value="${initTimes.end}" required>
+                  <label style="font-size:0.82rem;font-weight:700;display:block;margin-bottom:0.25rem;">Giờ kết thúc (không bắt buộc):</label>
+                  <input type="time" class="input-field" id="slot-end" value="">
                 </div>
               </div>
               <div>

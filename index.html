@@ -206,7 +206,19 @@
   <div class="toast-container" id="toast-container"></div>
 
   <!-- Application Entry Scripts -->
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
   <script type="module" src="scripts/app.js"></script>
+  <script>
+    (function () {
+      var btn = document.getElementById('enter-app-btn');
+      var splash = document.getElementById('bunny-splash-screen');
+      if (btn && splash) {
+        btn.addEventListener('click', function () {
+          splash.classList.add('hidden');
+          setTimeout(function () { splash.style.display = 'none'; }, 500);
+        });
+      }
+    })();
+  </script>
 </body>
 </html>

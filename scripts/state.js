@@ -59,7 +59,7 @@ class StateStore {
         list = list.filter(a => a.id !== "student-minhkhoa" && a.email !== "minhkhoa@ecostudy.edu.vn");
         localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(list));
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   // ---------------- AUTHENTICATION & MULTI-USER ----------------
@@ -96,7 +96,7 @@ class StateStore {
         const found = this.accounts.find(a => a.id === raw);
         if (found) return found;
       }
-    } catch (e) {}
+    } catch (e) { }
     return null;
   }
 
@@ -107,12 +107,12 @@ class StateStore {
       } else {
         localStorage.removeItem(SESSION_KEY);
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   async login(identifier, password) {
     const cleanId = (identifier || '').trim().toLowerCase();
-    let account = this.accounts.find(a => 
+    let account = this.accounts.find(a =>
       a.email.toLowerCase() === cleanId && a.password === password
     );
 
@@ -250,6 +250,12 @@ class StateStore {
   }
 
   logout() {
+    const prevUserId = this.currentUser?.id;
+    if (prevUserId) {
+      try {
+        localStorage.removeItem(this.getUserDataKey(prevUserId));
+      } catch (e) { }
+    }
     this.saveCurrentSession(null);
     this.currentUser = null;
     this.userData = null;
@@ -351,6 +357,7 @@ class StateStore {
         }
 
         this.cleanupOldCompletedTasks(parsed);
+        this.deduplicateUserData(parsed);
 
         // Clean obsolete mock templates
         if (parsed.tasks && parsed.tasks.some(t => t.id === "task-1" && t.title?.includes("Tích phân"))) {
@@ -367,7 +374,7 @@ class StateStore {
     const defData = this.createDefaultUserData(userId);
     try {
       localStorage.setItem(key, JSON.stringify(defData));
-    } catch (e) {}
+    } catch (e) { }
     return defData;
   }
 
@@ -381,6 +388,56 @@ class StateStore {
     }
     this.notify();
     this.syncToSupabase();
+  }
+
+  deduplicateUserData(targetData = this.userData) {
+    if (!targetData) return 0;
+    let removed = 0;
+
+    if (Array.isArray(targetData.timetable)) {
+      const seenSlots = new Set();
+      const uniqueTimetable = [];
+      for (const s of targetData.timetable) {
+        const key = [
+          Number(s.dayOfWeek) || 2,
+          (s.startTime || '').trim(),
+          (s.endTime || '').trim(),
+          (s.subject || '').trim().toLowerCase(),
+          s.isFixed ? '1' : '0'
+        ].join('|');
+        if (seenSlots.has(key)) {
+          removed++;
+          continue;
+        }
+        seenSlots.add(key);
+        uniqueTimetable.push(s);
+      }
+      targetData.timetable = uniqueTimetable;
+    }
+
+    if (Array.isArray(targetData.tasks)) {
+      const seenTasks = new Set();
+      const uniqueTasks = [];
+      for (const t of targetData.tasks) {
+        const key = [
+          (t.title || '').trim().toLowerCase(),
+          (t.deadline || '').trim(),
+          (t.timeSlot || '').trim()
+        ].join('|');
+        if (seenTasks.has(key)) {
+          removed++;
+          continue;
+        }
+        seenTasks.add(key);
+        uniqueTasks.push(t);
+      }
+      targetData.tasks = uniqueTasks;
+    }
+
+    if (targetData === this.userData && removed > 0) {
+      this.saveUserData();
+    }
+    return removed;
   }
 
   async loadFromSupabase(userId) {
@@ -407,13 +464,13 @@ class StateStore {
         this.userData.settings.notifyEmail = settingsData.notify_email ?? this.userData.settings.notifyEmail;
       }
 
-      // 2. Fetch tasks
-      const { data: remoteTasks } = await supabase
+      // 2. Fetch tasks (Supabase is single source of truth)
+      const { data: remoteTasks, error: tasksErr } = await supabase
         .from('tasks')
         .select('*')
         .eq('user_id', userId);
 
-      if (remoteTasks && remoteTasks.length > 0) {
+      if (!tasksErr && Array.isArray(remoteTasks)) {
         this.userData.tasks = remoteTasks.map(t => ({
           id: t.id,
           title: t.title,
@@ -455,25 +512,42 @@ class StateStore {
         }
       }
 
-      // 4. Fetch timetable
-      const { data: remoteTimetable } = await supabase
+      // 4. Fetch timetable (Supabase is single source of truth, never inject 07:30-11:30 defaults)
+      const { data: remoteTimetable, error: ttErr } = await supabase
         .from('timetable')
         .select('*')
         .eq('user_id', userId);
 
-      if (remoteTimetable && remoteTimetable.length > 0) {
-        this.userData.timetable = remoteTimetable.map(item => ({
-          id: item.id,
-          dayOfWeek: Number(item.day_of_week) || 2,
-          startTime: item.start_time || "07:30",
-          endTime: item.end_time || "11:30",
-          subject: item.subject || "Môn học",
-          room: item.room || "",
-          isFixed: !!item.is_fixed,
-          linkedTaskId: item.linked_task_id || null,
-          notes: item.notes || ""
-        }));
+      if (!ttErr && Array.isArray(remoteTimetable)) {
+        this.userData.timetable = remoteTimetable.map(item => {
+          let meta = {};
+          let cleanNotes = item.notes || "";
+          if (cleanNotes.startsWith('__meta__:')) {
+            try {
+              meta = JSON.parse(cleanNotes.slice(9));
+              cleanNotes = meta.notes || "";
+            } catch (e) { }
+          }
+          return {
+            id: item.id,
+            dayOfWeek: Number(item.day_of_week) || 2,
+            startTime: item.start_time || "",
+            endTime: item.end_time || "",
+            subject: item.subject || "Môn học",
+            room: item.room || "",
+            isFixed: !!item.is_fixed,
+            session: meta.session || null,
+            periodStart: meta.periodStart ?? null,
+            periodEnd: meta.periodEnd ?? null,
+            khungGio: meta.khungGio || "",
+            scheduleType: meta.scheduleType || null,
+            linkedTaskId: item.linked_task_id || null,
+            notes: cleanNotes
+          };
+        });
       }
+
+      this.deduplicateUserData(this.userData);
 
       const key = this.getUserDataKey(userId);
       localStorage.setItem(key, JSON.stringify(this.userData));
@@ -556,17 +630,28 @@ class StateStore {
       // Sync timetable
       if (this.userData.timetable && this.userData.timetable.length > 0) {
         for (const s of this.userData.timetable) {
+          const notesPayload = s.isFixed
+            ? `__meta__:${JSON.stringify({
+              session: s.session || null,
+              periodStart: s.periodStart ?? null,
+              periodEnd: s.periodEnd ?? null,
+              khungGio: s.khungGio || "",
+              scheduleType: s.scheduleType || null,
+              notes: s.notes || ""
+            })}`
+            : (s.notes || "");
+
           await supabase.from('timetable').upsert({
             id: s.id,
             user_id: this.currentUser.id,
             day_of_week: Number(s.dayOfWeek) || 2,
-            start_time: s.startTime || "07:30",
-            end_time: s.endTime || "11:30",
+            start_time: s.startTime || "",
+            end_time: s.endTime || "",
             subject: s.subject || "Môn học",
             room: s.room || "",
             is_fixed: !!s.isFixed,
             linked_task_id: s.linkedTaskId || null,
-            notes: s.notes || ""
+            notes: notesPayload
           });
         }
       }
@@ -635,7 +720,7 @@ class StateStore {
         }
         return parsed;
       }
-    } catch (e) {}
+    } catch (e) { }
     return {
       running: false,
       endTime: null,
@@ -648,7 +733,7 @@ class StateStore {
   saveGlobalTimer() {
     try {
       localStorage.setItem(TIMER_KEY, JSON.stringify(this.globalTimer));
-    } catch (e) {}
+    } catch (e) { }
   }
 
   setTimerDuration(minutes) {
@@ -878,8 +963,8 @@ class StateStore {
     const newSlot = {
       id: `slot-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       dayOfWeek: Number(slot.dayOfWeek) || 2,
-      startTime: slot.isFixed ? (slot.startTime || "08:00") : (slot.startTime || ""),
-      endTime: slot.isFixed ? (slot.endTime || "09:30") : (slot.endTime || ""),
+      startTime: slot.startTime || "",
+      endTime: slot.endTime || "",
       subject: slot.subject || "Môn học",
       room: slot.room || "",
       isFixed: !!slot.isFixed,
@@ -999,6 +1084,48 @@ class StateStore {
     });
 
     this.saveUserData();
+  }
+
+  async clearTimetableByType(isFixed) {
+    if (!this.userData) return;
+
+    if (!isFixed) {
+      const linkedTaskIds = new Set(
+        (this.userData.timetable || [])
+          .filter(s => !s.isFixed && s.linkedTaskId)
+          .map(s => s.linkedTaskId)
+      );
+      this.userData.tasks = (this.userData.tasks || []).filter(t => !linkedTaskIds.has(t.id) && t.linkedActivityId == null);
+      this.userData.timetable = (this.userData.timetable || []).filter(s => !!s.isFixed);
+
+      this.saveUserData();
+
+      const supabase = getSupabase();
+      if (supabase && this.currentUser) {
+        try {
+          await supabase.from('timetable').delete().eq('user_id', this.currentUser.id).eq('is_fixed', false);
+          for (const tid of linkedTaskIds) {
+            await supabase.from('tasks').delete().eq('id', tid).eq('user_id', this.currentUser.id);
+          }
+        } catch (e) {
+          console.warn("Supabase clearTimetableByType(false) error:", e);
+        }
+      }
+    } else {
+      this.userData.timetable = (this.userData.timetable || []).filter(s => !s.isFixed);
+      this.saveUserData();
+
+      const supabase = getSupabase();
+      if (supabase && this.currentUser) {
+        try {
+          await supabase.from('timetable').delete().eq('user_id', this.currentUser.id).eq('is_fixed', true);
+        } catch (e) {
+          console.warn("Supabase clearTimetableByType(true) error:", e);
+        }
+      }
+    }
+
+    this.notify();
   }
 
   // ---------------- NOTIFICATIONS ----------------
