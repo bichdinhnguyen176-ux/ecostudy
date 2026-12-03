@@ -398,11 +398,16 @@ class StateStore {
       const seenSlots = new Set();
       const uniqueTimetable = [];
       for (const s of targetData.timetable) {
+        // Chỉ khử các bản sao y hệt 100% (trùng cả thứ, buổi, tiết/khung giờ, giờ, tên môn, loại lịch)
+        // Không xóa tiết kép (khác tiết/giờ) hay nhiều môn khác nhau
         const key = [
           Number(s.dayOfWeek) || 2,
+          (s.session || '').trim(),
+          (s.khungGio || '').trim(),
           (s.startTime || '').trim(),
           (s.endTime || '').trim(),
           (s.subject || '').trim().toLowerCase(),
+          (s.scheduleType || '').trim(),
           s.isFixed ? '1' : '0'
         ].join('|');
         if (seenSlots.has(key)) {
@@ -519,7 +524,7 @@ class StateStore {
         .eq('user_id', userId);
 
       if (!ttErr && Array.isArray(remoteTimetable)) {
-        this.userData.timetable = remoteTimetable.map(item => {
+        const mapped = remoteTimetable.map(item => {
           let meta = {};
           let cleanNotes = item.notes || "";
           if (cleanNotes.startsWith('__meta__:')) {
@@ -545,6 +550,36 @@ class StateStore {
             notes: cleanNotes
           };
         });
+
+        // Dọn dẹp các bản sao y hệt bị nhân bản trong Supabase trước đây
+        const seen = new Set();
+        const duplicateRemoteIds = [];
+        const cleanTimetable = [];
+        for (const s of mapped) {
+          const key = [
+            Number(s.dayOfWeek) || 2,
+            (s.session || '').trim(),
+            (s.khungGio || '').trim(),
+            (s.startTime || '').trim(),
+            (s.endTime || '').trim(),
+            (s.subject || '').trim().toLowerCase(),
+            (s.scheduleType || '').trim(),
+            s.isFixed ? '1' : '0'
+          ].join('|');
+          if (seen.has(key)) {
+            duplicateRemoteIds.push(s.id);
+          } else {
+            seen.add(key);
+            cleanTimetable.push(s);
+          }
+        }
+        this.userData.timetable = cleanTimetable;
+
+        if (duplicateRemoteIds.length > 0) {
+          for (const dupId of duplicateRemoteIds) {
+            await supabase.from('timetable').delete().eq('id', dupId).eq('user_id', userId);
+          }
+        }
       }
 
       this.deduplicateUserData(this.userData);
@@ -899,25 +934,43 @@ class StateStore {
     return task;
   }
 
-  deleteTask(taskId) {
+  async deleteTask(taskId) {
     if (!this.userData) return;
     const task = this.userData.tasks.find(t => t.id === taskId);
-    const linkedSlotId = task?.linkedActivityId;
+    const linkedSlotIds = new Set(
+      (this.userData.timetable || [])
+        .filter(s => s.linkedTaskId === taskId || (task?.linkedActivityId && s.id === task.linkedActivityId))
+        .map(s => s.id)
+    );
+    if (task?.linkedActivityId) linkedSlotIds.add(task.linkedActivityId);
 
     this.userData.tasks = this.userData.tasks.filter(t => t.id !== taskId);
+    // TWO-WAY SYNC: Also remove from timetable ("Các Hoạt Động Khác")
+    this.userData.timetable = this.userData.timetable.filter(
+      s => s.linkedTaskId !== taskId && !linkedSlotIds.has(s.id)
+    );
 
-    // TWO-WAY SYNC: Also remove from timetable
-    this.userData.timetable = this.userData.timetable.filter(s => s.linkedTaskId !== taskId && s.id !== linkedSlotId);
-
-    this.saveUserData();
+    try {
+      if (this.currentUser) {
+        const key = this.getUserDataKey(this.currentUser.id);
+        localStorage.setItem(key, JSON.stringify(this.userData));
+      }
+    } catch (e) {}
 
     const supabase = getSupabase();
-    if (supabase) {
-      supabase.from('tasks').delete().eq('id', taskId).then();
-      if (linkedSlotId) {
-        supabase.from('timetable').delete().eq('id', linkedSlotId).then();
+    if (supabase && this.currentUser) {
+      try {
+        await supabase.from('tasks').delete().eq('id', taskId).eq('user_id', this.currentUser.id);
+        await supabase.from('timetable').delete().eq('linked_task_id', taskId).eq('user_id', this.currentUser.id);
+        for (const sid of linkedSlotIds) {
+          await supabase.from('timetable').delete().eq('id', sid).eq('user_id', this.currentUser.id);
+        }
+      } catch (err) {
+        console.warn("Supabase deleteTask error:", err);
       }
     }
+
+    this.notify();
   }
 
   completeTask(taskId) {
@@ -1040,47 +1093,91 @@ class StateStore {
     return slot;
   }
 
-  deleteScheduleSlot(slotId) {
+  async deleteScheduleSlot(slotId) {
     if (!this.userData) return;
     const slot = this.userData.timetable.find(s => s.id === slotId);
-    const linkedTaskId = slot?.linkedTaskId;
+    const linkedTaskIds = new Set(
+      (this.userData.tasks || [])
+        .filter(t => t.id === slot?.linkedTaskId || t.linkedActivityId === slotId)
+        .map(t => t.id)
+    );
+    if (slot?.linkedTaskId) linkedTaskIds.add(slot.linkedTaskId);
 
     this.userData.timetable = this.userData.timetable.filter(s => s.id !== slotId);
 
-    // TWO-WAY SYNC: Remove linked task if other activities
-    if (linkedTaskId) {
-      this.userData.tasks = this.userData.tasks.filter(t => t.id !== linkedTaskId && t.linkedActivityId !== slotId);
+    // TWO-WAY SYNC: Remove linked tasks from "Deadlines cần làm"
+    if (linkedTaskIds.size > 0) {
+      this.userData.tasks = this.userData.tasks.filter(
+        t => !linkedTaskIds.has(t.id) && t.linkedActivityId !== slotId
+      );
     }
 
-    this.saveUserData();
+    try {
+      if (this.currentUser) {
+        const key = this.getUserDataKey(this.currentUser.id);
+        localStorage.setItem(key, JSON.stringify(this.userData));
+      }
+    } catch (e) {}
 
     const supabase = getSupabase();
-    if (supabase) {
-      supabase.from('timetable').delete().eq('id', slotId).then();
-      if (linkedTaskId) {
-        supabase.from('tasks').delete().eq('id', linkedTaskId).then();
+    if (supabase && this.currentUser) {
+      try {
+        await supabase.from('timetable').delete().eq('id', slotId).eq('user_id', this.currentUser.id);
+        for (const tid of linkedTaskIds) {
+          await supabase.from('tasks').delete().eq('id', tid).eq('user_id', this.currentUser.id);
+        }
+      } catch (err) {
+        console.warn("Supabase deleteScheduleSlot error:", err);
       }
     }
+
+    this.notify();
   }
 
-  // Set or replace timetable slots (used when user uploads CSV/JSON/TXT)
-  setTimetableSlots(slots, isFixed, mode = 'replace') {
+  // Set or replace timetable slots (used when user uploads Excel/CSV/JSON/TXT)
+  async setTimetableSlots(slots, isFixed, mode = 'replace') {
     if (!this.userData) return;
+
+    const supabase = getSupabase();
     if (mode === 'replace') {
-      // Remove existing slots of this type
+      let oldLinkedTaskIds = [];
       if (!isFixed) {
-        // Also remove linked tasks
-        const oldIds = this.userData.timetable.filter(s => !s.isFixed).map(s => s.linkedTaskId).filter(Boolean);
-        this.userData.tasks = this.userData.tasks.filter(t => !oldIds.includes(t.id));
+        oldLinkedTaskIds = this.userData.timetable.filter(s => !s.isFixed).map(s => s.linkedTaskId).filter(Boolean);
+        this.userData.tasks = this.userData.tasks.filter(t => !oldLinkedTaskIds.includes(t.id));
       }
-      this.userData.timetable = this.userData.timetable.filter(s => s.isFixed !== isFixed);
+      this.userData.timetable = this.userData.timetable.filter(s => s.isFixed !== !!isFixed);
+
+      if (supabase && this.currentUser) {
+        try {
+          await supabase.from('timetable').delete().eq('user_id', this.currentUser.id).eq('is_fixed', !!isFixed);
+          for (const tid of oldLinkedTaskIds) {
+            await supabase.from('tasks').delete().eq('id', tid).eq('user_id', this.currentUser.id);
+          }
+        } catch (err) {
+          console.warn("Supabase replace delete error:", err);
+        }
+      }
     }
 
-    slots.forEach(s => {
-      this.addScheduleSlot({
-        ...s,
-        isFixed: !!isFixed
-      });
+    slots.forEach((s, idx) => {
+      const newSlot = {
+        id: `slot-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 4)}`,
+        dayOfWeek: Number(s.dayOfWeek) || 2,
+        startTime: s.startTime || "",
+        endTime: s.endTime || "",
+        subject: s.subject || "Môn học",
+        room: s.room || "",
+        isFixed: !!isFixed,
+        session: s.session || null,
+        periodStart: s.periodStart ?? null,
+        periodEnd: s.periodEnd ?? null,
+        khungGio: s.khungGio || "",
+        scheduleType: s.scheduleType || null,
+        linkedTaskId: s.linkedTaskId || null,
+        completionEvaluation: s.completionEvaluation || null,
+        notes: s.notes || ""
+      };
+      this.userData.timetable.push(newSlot);
     });
 
     this.saveUserData();
@@ -1098,7 +1195,11 @@ class StateStore {
       this.userData.tasks = (this.userData.tasks || []).filter(t => !linkedTaskIds.has(t.id) && t.linkedActivityId == null);
       this.userData.timetable = (this.userData.timetable || []).filter(s => !!s.isFixed);
 
-      this.saveUserData();
+      try {
+        if (this.currentUser) {
+          localStorage.setItem(this.getUserDataKey(this.currentUser.id), JSON.stringify(this.userData));
+        }
+      } catch (e) {}
 
       const supabase = getSupabase();
       if (supabase && this.currentUser) {
@@ -1113,7 +1214,11 @@ class StateStore {
       }
     } else {
       this.userData.timetable = (this.userData.timetable || []).filter(s => !s.isFixed);
-      this.saveUserData();
+      try {
+        if (this.currentUser) {
+          localStorage.setItem(this.getUserDataKey(this.currentUser.id), JSON.stringify(this.userData));
+        }
+      } catch (e) {}
 
       const supabase = getSupabase();
       if (supabase && this.currentUser) {

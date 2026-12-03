@@ -716,37 +716,30 @@ export const UI = {
     return s;
   },
 
-  _findMatrixOverlaps(slots) {
-    const overlapIndices = new Set();
-    const norm = slots.map(s => this._normalizeFixedSlot(s));
+  _findMatrixOverlaps(fixedSlots, otherSlots = null) {
+    const overlapIds = new Set();
+    const others = otherSlots || (store.getState().data?.timetable || []).filter(s => !s.isFixed);
     const toMins = t => {
       const [h, m] = String(t || '00:00').split(':').map(Number);
       return (h || 0) * 60 + (m || 0);
     };
-    for (let i = 0; i < norm.length; i++) {
-      for (let j = i + 1; j < norm.length; j++) {
-        const a = norm[i], b = norm[j];
+    // Chỉ kiểm tra trùng lặp về thời gian giữa Lịch cố định với Lịch các hoạt động khác
+    fixedSlots.forEach((a, idx) => {
+      if (!a.startTime || !a.endTime) return;
+      for (const b of others) {
+        if (!b.startTime || !b.endTime) continue;
         if (Number(a.dayOfWeek) !== Number(b.dayOfWeek)) continue;
-
-        let isOverlap = false;
-        if (a.startTime && a.endTime && b.startTime && b.endTime) {
-          isOverlap = toMins(a.startTime) < toMins(b.endTime) && toMins(b.startTime) < toMins(a.endTime);
-        } else if (!a.startTime && !b.startTime && a.session === b.session && a.periodStart && b.periodStart) {
-          isOverlap = a.periodStart <= b.periodEnd && b.periodStart <= a.periodEnd;
-        }
-
-        if (isOverlap) {
-          overlapIndices.add(i);
-          overlapIndices.add(j);
-          if (a.id) overlapIndices.add(a.id);
-          if (b.id) overlapIndices.add(b.id);
+        if (toMins(a.startTime) < toMins(b.endTime) && toMins(b.startTime) < toMins(a.endTime)) {
+          overlapIds.add(idx);
+          if (a.id) overlapIds.add(a.id);
+          if (b.id) overlapIds.add(b.id);
         }
       }
-    }
-    return overlapIndices;
+    });
+    return overlapIds;
   },
 
-  _renderFixedMatrixHTML(rawSlots, { isPreview = false } = {}) {
+  _renderFixedMatrixHTML(rawSlots, { isPreview = false, conflictSlotIds = null } = {}) {
     const days = [
       { dayOfWeek: 2, label: 'Thứ 2' },
       { dayOfWeek: 3, label: 'Thứ 3' },
@@ -807,7 +800,7 @@ export const UI = {
       }
     });
 
-    const overlaps = this._findMatrixOverlaps(normSlots);
+    const overlaps = conflictSlotIds || this._findMatrixOverlaps(normSlots);
     const isEmpty = !hasAnySlots && !isPreview;
 
     return `
@@ -1082,11 +1075,11 @@ export const UI = {
 
             ${overlaps.size > 0 ? `
               <div style="padding:0.75rem 1rem;border-radius:12px;background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;font-size:0.85rem;font-weight:700;">
-                Cảnh báo: Phát hiện có môn học bị trùng tiết hoặc trùng khung giờ (đang được tô đỏ trên lưới bên dưới).
+                Cảnh báo: Có môn học trong Lịch cố định trùng giờ với Lịch các hoạt động khác (đang được tô đỏ trên lưới bên dưới).
               </div>
             ` : ''}
 
-            ${this._renderFixedMatrixHTML(workingSlots, { isPreview: true })}
+            ${this._renderFixedMatrixHTML(workingSlots, { isPreview: true, conflictSlotIds: overlaps })}
 
             <div style="background:var(--surface-muted);padding:0.85rem;border-radius:12px;">
               <div style="font-size:0.85rem;font-weight:700;color:var(--text-main);margin-bottom:0.5rem;">
@@ -1117,10 +1110,10 @@ export const UI = {
 
     container.querySelector('#close-review-modal').onclick = () => { container.innerHTML = ''; };
     container.querySelector('#btn-cancel-preview').onclick = () => { container.innerHTML = ''; };
-    container.querySelector('#btn-confirm-save-preview').onclick = () => {
+    container.querySelector('#btn-confirm-save-preview').onclick = async () => {
       if (workingSlots.length === 0) return;
       const saveMode = container.querySelector('input[name="saveMode"]:checked')?.value || 'replace';
-      store.setTimetableSlots(workingSlots, true, saveMode);
+      await store.setTimetableSlots(workingSlots, true, saveMode);
       container.innerHTML = '';
       UI.showToast(`Đã lưu ${workingSlots.length} mục vào Lịch học cố định!`, 'success');
       UI.render();
@@ -1490,15 +1483,20 @@ export const UI = {
     }
   },
 
-  // Helper: Find conflicts between timetable slots
+  // Helper: Find conflicts ONLY between Lịch cố định (isFixed) and Lịch các hoạt động khác (!isFixed)
   findTimetableConflicts(timetable) {
     const conflicts = [];
-    for (let i = 0; i < timetable.length; i++) {
-      for (let j = i + 1; j < timetable.length; j++) {
-        const a = timetable[i];
-        const b = timetable[j];
+    const toMins = t => {
+      const [h, m] = String(t || '00:00').split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    };
+    const fixedSlots = (timetable || []).filter(s => s.isFixed && s.startTime && s.endTime);
+    const otherSlots = (timetable || []).filter(s => !s.isFixed && s.startTime && s.endTime);
+
+    for (const a of fixedSlots) {
+      for (const b of otherSlots) {
         if (Number(a.dayOfWeek) === Number(b.dayOfWeek)) {
-          if (a.startTime < b.endTime && a.endTime > b.startTime) {
+          if (toMins(a.startTime) < toMins(b.endTime) && toMins(b.startTime) < toMins(a.endTime)) {
             conflicts.push({ slotA: a, slotB: b, dayOfWeek: a.dayOfWeek });
           }
         }
@@ -1729,10 +1727,6 @@ export const UI = {
                   Thêm Lịch Cố Định
                 </button>
 
-                <button class="btn btn-outline btn-sm" id="btn-dedup-timetable" title="Xóa các môn học/nhiệm vụ bị trùng lặp y hệt nhau">
-                  Dọn dẹp trùng lặp
-                </button>
-
                 <button class="btn btn-outline btn-sm" id="btn-delete-fixed-slots" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);" title="Quản lý và xóa các ca học cố định">
                   Xóa
                 </button>
@@ -1762,7 +1756,7 @@ export const UI = {
               </div>
             ` : ''}
 
-            ${this._renderFixedMatrixHTML(fixedClasses, { isPreview: false })}
+            ${this._renderFixedMatrixHTML(fixedClasses, { isPreview: false, conflictSlotIds })}
           </div>
 
           <!-- THỜI KHÓA BIỂU 2: CÁC HOẠT ĐỘNG KHÁC (HỌC Ở NHÀ HOẶC HOẠT ĐỘNG TRÊN TRƯỜNG) - ĐƯỢC ĐẶT Ở DƯỚI -->
@@ -1949,21 +1943,6 @@ export const UI = {
     const btnAddFixed = container.querySelector('#btn-add-fixed-slot');
     if (btnAddFixed) {
       btnAddFixed.onclick = () => this.showScheduleSlotModal({ isFixed: true });
-    }
-
-    // 5b. LỊCH HỌC CỐ ĐỊNH - Dọn dẹp trùng lặp
-    const btnDedup = container.querySelector('#btn-dedup-timetable');
-    if (btnDedup) {
-      btnDedup.onclick = () => {
-        const removed = store.deduplicateUserData();
-        this.showToast(
-          removed > 0
-            ? `Đã dọn dẹp ${removed} mục bị trùng lặp trong lịch học và nhiệm vụ!`
-            : 'Không phát hiện mục nào bị trùng lặp.',
-          removed > 0 ? 'success' : 'info'
-        );
-        this.render();
-      };
     }
 
     // 6. LỊCH HỌC CỐ ĐỊNH - Xóa ca học
@@ -2324,7 +2303,7 @@ export const UI = {
               <div style="display:flex;justify-content:space-between;align-items:center;padding:0.6rem 0.8rem;background:var(--surface-muted);border-radius:var(--radius-sm);">
                 <div>
                   <div style="font-weight:700;font-size:0.85rem;">${s.subject}</div>
-                  <div style="font-size:0.75rem;color:var(--text-muted);">Thứ ${s.dayOfWeek === 8 ? 'CN' : s.dayOfWeek} • ${s.startTime} - ${s.endTime} ${s.deadline ? `• Hạn: ${s.deadline}` : ''}</div>
+                  <div style="font-size:0.75rem;color:var(--text-muted);">Thứ ${s.dayOfWeek === 8 ? 'CN' : s.dayOfWeek}${this._formatActivityTimeLabel(s) ? ` • ${this._formatActivityTimeLabel(s)}` : ''}${s.deadline ? ` • Hạn: ${s.deadline}` : ''}</div>
                 </div>
                 <button class="btn btn-outline btn-sm delete-single-slot-btn" data-slot-id="${s.id}" style="color:var(--color-alert);border-color:rgba(239,68,68,0.4);">
                    Xóa
@@ -2344,10 +2323,10 @@ export const UI = {
     container.querySelector('#btn-close-del-modal').onclick = closeHandler;
 
     container.querySelectorAll('.delete-single-slot-btn').forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         const slotId = btn.getAttribute('data-slot-id');
         if (confirm("Xác nhận xóa hoạt động này?")) {
-          store.deleteScheduleSlot(slotId);
+          await store.deleteScheduleSlot(slotId);
           this.showToast("Đã xóa hoạt động thành công.", 'info');
           this.showDeleteTasksModal();
           this.render();
@@ -2641,10 +2620,10 @@ export const UI = {
     });
 
     container.querySelectorAll('.delete-task-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const taskId = btn.getAttribute('data-task-id');
         if (confirm("Bạn có chắc chắn muốn xóa nhiệm vụ này không?")) {
-          store.deleteTask(taskId);
+          await store.deleteTask(taskId);
           this.showToast("Đã xóa nhiệm vụ thành công.", 'info');
           this.renderStudyPlanner(container.parentElement, store.getState());
         }
